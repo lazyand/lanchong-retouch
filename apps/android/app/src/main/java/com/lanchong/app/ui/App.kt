@@ -122,6 +122,8 @@ fun LanChongApp() {
     var resultPreviewLutSize by remember {
         mutableIntStateOf(SettingsStore.DEFAULT_LUT_PREVIEW)
     }
+    // 源图含透明像素时保存/分享按 PNG 导出（保留透明通道）
+    var resultExportAsPng by remember { mutableStateOf(false) }
     var analysisEn by remember { mutableStateOf("") }
     var analysisZh by remember { mutableStateOf("") }
     var translateFailed by remember { mutableStateOf(false) }
@@ -204,6 +206,7 @@ fun LanChongApp() {
         sourceBitmap = null
         originalBitmap = null
         resultHeadLatent = null
+        resultExportAsPng = false
         cropApplied = false
         cropAreaRatio = null
         cropNote = null
@@ -283,6 +286,7 @@ fun LanChongApp() {
                     originalBitmap = result.originalBitmap
                     resultHeadLatent = result.headLatent
                     resultPreviewLutSize = result.previewLutSize
+                    resultExportAsPng = result.exportAsPng
                     cropApplied = result.cropBox != null && result.cropNote == null
                     cropAreaRatio = result.cropAreaRatio
                     cropNote = result.cropNote
@@ -535,7 +539,7 @@ fun LanChongApp() {
                             }
                             val intent = exportBmp?.let { bmp ->
                                 withContext(Dispatchers.IO) {
-                                    ImageStore.shareBitmapIntent(context, bmp, jpegQuality)
+                                    ImageStore.shareBitmapIntent(context, bmp, jpegQuality, resultExportAsPng)
                                 }
                             }
                             if (rebaked) exportBmp?.recycle()
@@ -652,7 +656,7 @@ fun LanChongApp() {
                                 }
                                 val out = exportBmp?.let { bmp ->
                                     withContext(Dispatchers.IO) {
-                                        ImageStore.saveBitmap(context, bmp, jpegQuality)
+                                        ImageStore.saveBitmap(context, bmp, jpegQuality, resultExportAsPng)
                                     }
                                 }
                                 if (rebaked) exportBmp?.recycle()
@@ -662,6 +666,8 @@ fun LanChongApp() {
                                     screen = Screen.Saved
                                     if (exportFailed) {
                                         toast = "导出档渲染失败，已按预览精度保存"
+                                    } else if (resultExportAsPng) {
+                                        toast = "已按 PNG 保存（保留透明通道）"
                                     }
                                 } else {
                                     toast = "保存失败，请重试"

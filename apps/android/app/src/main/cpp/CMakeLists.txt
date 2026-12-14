@@ -34,3 +34,6 @@ target_include_directories(lanchong_jni PRIVATE
     ${LLAMA_SRC}/include ${LLAMA_SRC}/ggml/include ${LLAMA_SRC}/tools/mtmd)
 target_link_libraries(lanchong_jni PRIVATE llama mtmd MNN android log)
 target_compile_options(lanchong_jni PRIVATE -O3)
+
+# 16KB 页对齐（Android 15+）：防重编 native 库时丢失对齐
+target_link_options(lanchong_jni PRIVATE -Wl,-z,max-page-size=16384)

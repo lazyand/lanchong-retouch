@@ -25,7 +25,8 @@ import kotlin.math.roundToInt
  * 显影参数克制、贴近相机直出，不做额外美化：
  * 相机白平衡（use_camera_wb）、高光混合重建（highlight=2 blend）、
  * LibRaw 默认标准色调曲线（不改 gamma / 不改亮度系数）、sRGB 输出、
- * 8bit、半尺寸（half_size，长宽各半）后按 maxDim 再等比缩小。
+ * 8bit；预览半尺寸（half_size）求快，调色/导出全尺寸显影（fullSize），
+ * 之后按 maxDim 平滑等比缩小（maxDim<=0 不缩）。
  * 方向由 LibRaw 按 EXIF 自动校正（user_flip 默认 -1，输出已摆正），
  * 因此这里不再叠加 EXIF 旋转，避免二次旋转。
  */
@@ -92,7 +93,7 @@ object RawDeveloper {
      * 阻塞 IO+计算，须在后台线程调用。注意：预览与调色各调一次，
      * 原型阶段不做缓存，真机耗时待测。
      */
-    fun develop(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+    fun develop(context: Context, uri: Uri, maxDim: Int, fullSize: Boolean = false): Bitmap? {
         val t0 = System.nanoTime()
         return try {
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
@@ -114,7 +115,7 @@ object RawDeveloper {
                 libRaw.setHighlightMode(2)           // 高光混合重建（blend，克制）
                 libRaw.setOutputColorSpace(LibRaw.COLORSPACE_SRGB)
                 libRaw.setOutputBps(8)
-                libRaw.setHalfSize(true)             // 半尺寸
+                libRaw.setHalfSize(!fullSize)        // 预览半尺寸求快；调色/导出全尺寸
                 libRaw.setQuality(3)                 // AHD 去马赛克（库内 decodeBitmap 同款）
                 libRaw.setFbddNoiseReduction(0)      // 不做额外降噪
                 libRaw.setBrightness(1.0f)           // 亮度系数不动；gamma 用默认标准曲线
@@ -129,7 +130,7 @@ object RawDeveloper {
             } ?: return fail(context, "LibRaw 显影返回空")
             val scaled = scaleDown(bitmap, maxDim)
             val ms = (System.nanoTime() - t0) / 1_000_000
-            val msg = "RAW 显影成功 ${scaled.width}x${scaled.height} 耗时 ${ms}ms（LibRaw 半尺寸）"
+            val msg = "RAW 显影成功 ${scaled.width}x${scaled.height} 耗时 ${ms}ms（LibRaw ${if (fullSize) "全尺寸" else "半尺寸"}）"
             Log.i(TAG, msg)
             DiagLog.log(context, msg)
             scaled

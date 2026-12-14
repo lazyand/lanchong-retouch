@@ -52,10 +52,13 @@ object RetouchPipeline {
          */
         val headLatent: FloatArray,
         /** 本次预览结果实际使用的 LUT 精度（边长）；与导出档相同则保存免重烘。 */
-        val previewLutSize: Int
+        val previewLutSize: Int,
+        /** 源图含透明像素：保存/分享按 PNG 导出保留透明通道。 */
+        val exportAsPng: Boolean = false
     )
 
-    private const val RENDER_MAX_DIM = 4096
+    /** 调色/导出长边上限：原图尺寸优先，仅超大图平滑缩到此上限控内存。 */
+    private const val EXPORT_MAX_DIM = 16384
     /** 真原图保留上限（长边），详情全屏查看足够，控峰值内存。 */
     private const val ORIGINAL_MAX_DIM = 2048
 
@@ -106,7 +109,7 @@ object RetouchPipeline {
 
         onStage("正在读取照片…")
         var renderBitmap = timed("读取") {
-            ImageStore.loadPreview(context, uri, RENDER_MAX_DIM)
+            ImageStore.loadPreview(context, uri, EXPORT_MAX_DIM, fullSize = true)
         } ?: throw RetouchException("这张照片无法解码（格式不受支持），请换一张试试。")
         checkCancel()
 
@@ -183,7 +186,8 @@ object RetouchPipeline {
             resultBitmap, renderBitmap, originalBitmap,
             cleanAnalysis(analysis.toString()), timings,
             cropBox = cropBox, cropAreaRatio = cropAreaRatio, cropNote = cropNote,
-            headLatent = headLatent, previewLutSize = lutSize
+            headLatent = headLatent, previewLutSize = lutSize,
+            exportAsPng = ImageStore.hasTransparentPixels(renderBitmap)
         )
     }
 
