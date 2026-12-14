@@ -1,12 +1,19 @@
 package com.lanchong.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -21,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,7 +38,7 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
- * 设置页：模型配置导入/状态、Auto 提示词、是否翻译、保存质量。
+ * 设置页：模型配置导入/状态、Auto 提示词、是否翻译、LUT 精度、保存质量。
  * 全部持久化（SettingsStore / 权重目录）并真实生效。
  */
 @Composable
@@ -56,6 +64,10 @@ internal fun SettingsScreen(
     hasTranslateModel: Boolean,
     onImportTranslateModel: () -> Unit,
     onDeleteTranslateModel: () -> Unit,
+    lutPreviewSize: Int,
+    onLutPreviewChange: (Int) -> Unit,
+    lutExportSize: Int,
+    onLutExportChange: (Int) -> Unit,
     jpegQuality: Int,
     onQualityChange: (Int) -> Unit,
     onBack: () -> Unit
@@ -360,6 +372,28 @@ internal fun SettingsScreen(
 
     Spacer(Modifier.height(24.dp))
 
+    // ---- LUT 精度（预览/导出分档）----
+    Text("调色精度", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(10.dp))
+    CardBox {
+        Column {
+            Text("LUT 精度", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "数值越大，色彩过渡越细腻，但渲染越慢。预览用低档更快出图；" +
+                    "保存或分享时会按导出档重新渲染，不用重新调色。" +
+                    "默认预览 33³、导出 65³。",
+                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            LutSizeRow("预览精度", lutPreviewSize, onLutPreviewChange)
+            Spacer(Modifier.height(12.dp))
+            LutSizeRow("导出精度", lutExportSize, onLutExportChange)
+        }
+    }
+
+    Spacer(Modifier.height(24.dp))
+
     // ---- 保存质量 ----
     Text("保存", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(10.dp))
@@ -390,4 +424,42 @@ internal fun SettingsScreen(
             "调色时切到后台会继续处理，进度显示在通知栏；通知权限与电池无限制需开启，否则小米系统会冻结后台处理（见上方「后台运行」）。",
         color = Muted, fontSize = 12.sp, lineHeight = 18.sp
     )
+}
+
+/** LUT 精度三档选择行（17³ 快速 / 33³ 均衡 / 65³ 精细），选中态主蓝填充。 */
+@Composable
+private fun LutSizeRow(label: String, selected: Int, onSelect: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Ink, fontSize = 15.sp)
+        Spacer(Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (size in SettingsStore.LUT_SIZES) {
+                val isSelected = size == selected
+                val hint = when (size) {
+                    17 -> "快速"
+                    65 -> "精细"
+                    else -> "均衡"
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) Primary else androidx.compose.ui.graphics.Color.White)
+                        .border(
+                            1.dp,
+                            if (isSelected) Primary else Line,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onSelect(size) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        "$size³ $hint",
+                        color = if (isSelected) androidx.compose.ui.graphics.Color.White else Ink,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+    }
 }

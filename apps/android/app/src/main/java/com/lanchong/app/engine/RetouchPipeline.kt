@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.net.Uri
 import com.lanchong.app.data.ImageStore
 import com.lanchong.app.data.ModelStore
+import com.lanchong.app.data.SettingsStore
 import java.io.File
 
 class RetouchException(message: String) : Exception(message)
@@ -18,7 +19,8 @@ class RetouchCancelled : Exception("cancelled")
  * 自动调色流水线（与云端 e2e 验证一致）：
  * 选图 -> 预处理(长边1024、黑边 pad 正方形、/255、无 mean/std 归一化)
  * -> FastViTHD + projector(MNN) -> LLM 生成分析并捕获 latent(llama.cpp)
- * -> retouch head(MNN) -> decoder 渲染 33^3 LUT(MNN) -> 三线性套图。
+ * -> retouch head(MNN) -> decoder 按预览档渲染 LUT(MNN) -> 三线性套图。
+ * 保存/分享时用保留的 head latent 按导出档重新烘焙套图（[renderExport]）。
  * 阻塞执行，须在后台线程调用；[isCancelled] 在阶段间与 LLM 生成中检查。
  */
 object RetouchPipeline {
@@ -43,10 +45,16 @@ object RetouchPipeline {
         /** 构图框面积占原图比例 [0,1]；无有效框为 null。 */
         val cropAreaRatio: Float? = null,
         /** 未裁剪的降级/说明原因（结果页标注）；实际裁剪或未启用为 null。 */
-        val cropNote: String? = null
+        val cropNote: String? = null,
+        /**
+         * 调色方案 latent（retouch head 输出、已乘参数 mask，2688 个 float）。
+         * 保留供保存/分享时按导出档重新烘焙 LUT，无需重跑视觉/LLM。
+         */
+        val headLatent: FloatArray,
+        /** 本次预览结果实际使用的 LUT 精度（边长）；与导出档相同则保存免重烘。 */
+        val previewLutSize: Int
     )
 
-    private const val LUT_SIZE = 33
     private const val RENDER_MAX_DIM = 4096
     /** 真原图保留上限（长边），详情全屏查看足够，控峰值内存。 */
     private const val ORIGINAL_MAX_DIM = 2048
@@ -69,8 +77,11 @@ object RetouchPipeline {
         onStage: (String) -> Unit,
         onPiece: (String) -> Unit,
         mask: FloatArray? = null,
-        cropEnabled: Boolean = false
+        cropEnabled: Boolean = false,
+        previewLutSize: Int = SettingsStore.DEFAULT_LUT_PREVIEW
     ): Result {
+        val lutSize = previewLutSize.takeIf { it in SettingsStore.LUT_SIZES }
+            ?: SettingsStore.DEFAULT_LUT_PREVIEW
         val timings = linkedMapOf<String, Double>()
         fun <T> timed(name: String, block: () -> T): T {
             val t0 = System.nanoTime()
@@ -163,16 +174,38 @@ object RetouchPipeline {
 
         onStage("正在渲染调色结果…")
         val lut = timed("渲染") {
-            NativeEngine.decoderLut(path(ModelStore.DECODER), headLatent, LUT_SIZE)
+            NativeEngine.decoderLut(path(ModelStore.DECODER), headLatent, lutSize)
         } ?: throw RetouchException("渲染失败：${NativeEngine.lastError()}")
         checkCancel()
-        val resultBitmap = timed("套图") { applyLut(renderBitmap, lut, LUT_SIZE, isCancelled) }
+        val resultBitmap = timed("套图") { applyLut(renderBitmap, lut, lutSize, isCancelled) }
 
         return Result(
             resultBitmap, renderBitmap, originalBitmap,
             cleanAnalysis(analysis.toString()), timings,
-            cropBox = cropBox, cropAreaRatio = cropAreaRatio, cropNote = cropNote
+            cropBox = cropBox, cropAreaRatio = cropAreaRatio, cropNote = cropNote,
+            headLatent = headLatent, previewLutSize = lutSize
         )
+    }
+
+    /**
+     * 按导出档重新烘焙 LUT 并套到未调色图上（保存/分享用）。
+     * 只跑 decoder + 套图，不重跑视觉/LLM/head；阻塞执行，须在后台线程调用。
+     * 失败抛 [RetouchException]，调用方决定回退预览图或报错。
+     */
+    fun renderExport(
+        context: Context,
+        sourceBitmap: Bitmap,
+        headLatent: FloatArray,
+        exportLutSize: Int,
+        isCancelled: () -> Boolean = { false }
+    ): Bitmap {
+        val lutSize = exportLutSize.takeIf { it in SettingsStore.LUT_SIZES }
+            ?: SettingsStore.DEFAULT_LUT_EXPORT
+        val decoderPath = File(ModelStore.modelsDir(context), ModelStore.DECODER).absolutePath
+        val lut = NativeEngine.decoderLut(decoderPath, headLatent, lutSize)
+            ?: throw RetouchException("导出档渲染失败：${NativeEngine.lastError()}")
+        if (isCancelled()) throw RetouchCancelled()
+        return applyLut(sourceBitmap, lut, lutSize, isCancelled)
     }
 
     /** latent 三段（光线/全局色彩/特定色彩，各 896）乘 mask，与官方一致。 */

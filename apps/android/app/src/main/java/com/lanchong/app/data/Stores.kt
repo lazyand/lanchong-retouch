@@ -167,7 +167,7 @@ object ImageStore {
 
 /**
  * 用户设置（SharedPreferences 持久化，真实生效）：
- * Auto 模式提示词、分析是否翻译成中文、保存 JPEG 质量。
+ * Auto 模式提示词、分析是否翻译成中文、保存 JPEG 质量、LUT 精度（预览/导出）。
  */
 object SettingsStore {
 
@@ -183,6 +183,13 @@ object SettingsStore {
     private const val KEY_TRANSLATE = "translate_analysis"
     private const val KEY_QUALITY = "jpeg_quality"
     private const val KEY_SMART_CROP = "smart_crop"
+    private const val KEY_LUT_PREVIEW = "lut_preview_size"
+    private const val KEY_LUT_EXPORT = "lut_export_size"
+
+    /** LUT 精度可选档位（边长，实际为 size³ 个采样点）；native decoder 上限 65。 */
+    val LUT_SIZES = listOf(17, 33, 65)
+    const val DEFAULT_LUT_PREVIEW = 33
+    const val DEFAULT_LUT_EXPORT = 65
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -218,6 +225,26 @@ object SettingsStore {
 
     fun setSmartCrop(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_SMART_CROP, value).apply()
+    }
+
+    /** 预览 LUT 精度（调色结果图烘焙档位），默认 33；非法存值回退默认。 */
+    fun lutPreviewSize(context: Context): Int =
+        prefs(context).getInt(KEY_LUT_PREVIEW, DEFAULT_LUT_PREVIEW)
+            .takeIf { it in LUT_SIZES } ?: DEFAULT_LUT_PREVIEW
+
+    fun setLutPreviewSize(context: Context, value: Int) {
+        if (value !in LUT_SIZES) return
+        prefs(context).edit().putInt(KEY_LUT_PREVIEW, value).apply()
+    }
+
+    /** 导出 LUT 精度（保存/分享时重新烘焙档位），默认 65；非法存值回退默认。 */
+    fun lutExportSize(context: Context): Int =
+        prefs(context).getInt(KEY_LUT_EXPORT, DEFAULT_LUT_EXPORT)
+            .takeIf { it in LUT_SIZES } ?: DEFAULT_LUT_EXPORT
+
+    fun setLutExportSize(context: Context, value: Int) {
+        if (value !in LUT_SIZES) return
+        prefs(context).edit().putInt(KEY_LUT_EXPORT, value).apply()
     }
 }
 
