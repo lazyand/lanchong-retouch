@@ -4,8 +4,10 @@ build/
 app/build/
 build-native/
 local.properties
+# 团队统一 debug 签名例外入库（见 docs/signing.md）
 *.keystore
 *.jks
+!keystore/lanchong-debug.jks
 # 模型权重不进仓库
 *.gguf
 *.mnn

@@ -70,6 +70,7 @@ cd apps/android
 - [docs/git-workflow.md](docs/git-workflow.md) — 分支模型、提交信息、代码评审
 - [docs/versioning.md](docs/versioning.md) — 版本号、打标签、发布流程
 - [docs/model-policy.md](docs/model-policy.md) — 模型权重管理策略
+- [docs/signing.md](docs/signing.md) — 团队统一签名与验证
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 贡献流程速查
 
 ## 许可
