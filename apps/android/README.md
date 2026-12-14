@@ -77,5 +77,5 @@ data / service；native 在 `app/src/main/cpp/engine_jni.cpp`（llama.cpp
 - 参考图调色未实现（官方权重未公开）；风格幅度、参数色温响应、
   译文术语质量以真机为准；单张总耗时数十秒量级（小米 14 实测约 31 秒，
   含构图更久）；RAW 仅处理系统可解码格式。
-- 许可见 `LICENSE`：VeraRetouch 权重仅学术研究禁商用，发布/商用前
+- 许可见根目录 `NOTICE` 与 `LICENSE`：VeraRetouch 权重仅学术研究禁商用，发布/商用前
   必须重新核查全部模型许可。
