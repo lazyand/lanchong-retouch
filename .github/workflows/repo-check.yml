@@ -67,18 +67,14 @@ jobs:
       - name: 检查换行符（禁止 CRLF 进入源码）
         run: |
           set -e
-          fail=0
-          while IFS= read -r -d '' f; do
-            case "$f" in
-              *.bat|*.cmd|*.ps1) continue ;;
-            esac
-            if grep -qU $'\r' "$f" 2>/dev/null; then
-              echo "❌ 含 CRLF 换行: $f"
-              fail=1
-            fi
-          done < <(git ls-files -z)
-          if [ "$fail" -eq 1 ]; then
-            echo "请按 .gitattributes 统一为 LF。"
+          # git grep -I 会跳过二进制文件（.so/.png 等），避免误判；
+          # -l 只输出文件名。Windows 专用脚本已在 .gitattributes 中声明 CRLF，此处排除。
+          hits=$(git grep -Il $'\r' -- . \
+            ':!*.bat' ':!*.cmd' ':!*.ps1' || true)
+          if [ -n "$hits" ]; then
+            echo "❌ 以下文件含 CRLF 换行："
+            echo "$hits"
+            echo "请按 .gitattributes 统一为 LF（git add --renormalize .）。"
             exit 1
           fi
           echo "✅ 换行符检查通过"
