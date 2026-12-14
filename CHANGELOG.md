@@ -18,6 +18,12 @@
 - **仓库**：建立文件管理规范、Git 工作流、版本管理与模型权重策略文档。
 - **仓库**：配置 `.gitignore`、`.gitattributes`、`.editorconfig` 统一仓库卫生。
 - **仓库**：补充 Apache-2.0 许可与第三方归属声明（NOTICE）。
+- **Android**：LUT 精度设置，预览/导出分档可调（17³/33³/65³）。
+  保存或分享时按导出档重新烘焙 LUT，不重跑视觉与 LLM，兼顾出图速度与画质。
+- **Android**：RAW 显影原型（AndroidLibRaw 2.0.7 / LibRaw 0.21.2），
+  支持 NEF/CR3/ARW/DNG/ORF/RW2/RAF 等格式；按文件头魔数分流，非 RAW 路径不受影响。
+  显影失败时回退内嵌预览并在首页标注来源。
+- **Android**：Gradle Wrapper（Gradle 8.13），`./gradlew` 开箱可用。
 
 ### 变更
 
@@ -25,6 +31,26 @@
   作为跨端共享资产。
 - **仓库**：原始源码归档与构建产物移至 `artifacts/`（不入库）。
 - **文档**：macOS 编译说明从源码包内迁移到 `docs/build-macos.md`。
+- **Android**：选图器改为系统文件选择器，以便选到 NEF 等 RAW 文件。
+- **Android**：统一团队 debug 签名。`keystore/lanchong-debug.jks` 随仓库分发，
+  所有机器构建的 APK 可互相覆盖安装，避免签名不一致导致卸载重装、
+  丢失已导入的 1.8 GB 权重。该签名仅限调试与内部测试，release 另行配置。
+
+### 修复
+
+- **Android**：16KB 页对齐。`onnxruntime-android` 1.20.0 → 1.22.0，
+  修复 `libonnxruntime4j_jni.so` 的 `LOAD` 段仅为 4KB 对齐、
+  在 Android 17 上触发系统兼容性警告的问题。
+- **Android**：`build-native.sh` 的宿主系统判断改为 `uname -s` 分支，
+  修复 macOS 上因硬编码 `linux-x86_64` 导致找不到 NDK 工具链的问题。
+
+### 已知限制
+
+- **Android**：`liblanchong_jni.so` 仍为 4KB 对齐（旧版编译产物）。
+  当前 4KB 页设备可正常加载，但在真正的 16KB 页设备上会失败。
+  重编 native 库时需加 `-Wl,-z,max-page-size=16384`。
+- **Android**：RAW 显影为原型，全尺寸导出未实现；
+  预览与调色各显影一次（未缓存），大文件可能有内存峰值。
 
 ---
 

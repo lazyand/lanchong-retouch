@@ -16,20 +16,18 @@ android {
         versionName = "2.2"
         ndk { abiFilters += "arm64-v8a" }
     }
-    // 签名策略：
-    // - 团队统一 debug 签名（keystore/lanchong-debug.jks），避免不同机器构建签名不一致
-    //   导致 INSTALL_FAILED_UPDATE_INCOMPATIBLE，只能卸载重装、丢失已导入的 1.8GB 权重。
-    // - keystore 文件本身不入库（见 .gitignore），首次克隆需按 docs/build-android.md 生成。
-    // - 正式发布请另行配置 release keystore（同样不入库）。
+    // 签名策略（详见 docs/signing.md）：
+    // - debug 使用团队统一签名 keystore/lanchong-debug.jks（随仓库分发），
+    //   保证任何机器构建的 APK 都能覆盖安装，无需卸载重装、不丢失已导入的 1.8GB 权重。
+    // - 该 keystore 口令为公开惯例值，仅限本地调试与内部测试，禁止对外发布。
+    // - release 不使用此签名：对外发布必须另配强口令的 release keystore（不入库），
+    //   否则任何人都能签出可覆盖安装的伪官方版本。
     signingConfigs {
         getByName("debug") {
-            val debugKeystore = rootProject.file("keystore/lanchong-debug.jks")
-            if (debugKeystore.exists()) {
-                storeFile = debugKeystore
-                storePassword = "android"
-                keyAlias = "androiddebugkey"
-                keyPassword = "android"
-            }
+            storeFile = rootProject.file("keystore/lanchong-debug.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
     buildTypes {

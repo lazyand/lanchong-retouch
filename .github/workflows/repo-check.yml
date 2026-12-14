@@ -36,13 +36,17 @@ jobs:
       - name: 禁止提交构建产物与签名文件
         run: |
           set -e
+          # 例外：团队统一 debug 签名 keystore/lanchong-debug.jks 随仓库分发，
+          # 用于保证各机器构建可覆盖安装（见 docs/signing.md）。
+          # release keystore 与含口令的 properties 仍然禁止入库。
           if git ls-files -z | xargs -0 -r -n1 sh -c '
             case "$0" in
-              *.apk|*.aab|*.ipa|*.dmg|*.pkg|*.keystore|*.jks|*local.properties|*keystore.properties)
+              apps/android/keystore/lanchong-debug.jks) exit 0 ;;
+              *.apk|*.aab|*.ipa|*.dmg|*.pkg|*.keystore|*.jks|*local.properties|*keystore.properties|*signing.properties)
                 echo "❌ 不应入库的文件: $0"; exit 1 ;;
             esac
           '; then
-            echo "✅ 未发现构建产物或签名文件"
+            echo "✅ 未发现构建产物或签名文件（团队 debug 签名已放行）"
           else
             exit 1
           fi

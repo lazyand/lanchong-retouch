@@ -44,10 +44,14 @@ apps/android/local.properties
 apps/android/captures/
 apps/android/.cxx/
 *.iml
-# 签名文件：绝不入库
+# 签名文件：
+# - 团队统一 debug 签名 keystore/lanchong-debug.jks 例外入库（见 docs/signing.md）
+# - 正式发布用的 release keystore、以及任何含口令的 properties 绝不入库
 *.keystore
 *.jks
+!apps/android/keystore/lanchong-debug.jks
 keystore.properties
+signing.properties
 # native 编译产物（预编译 libMNN.so 入库，见 apps/android/README.md）
 apps/android/app/src/main/jniLibs/arm64-v8a/liblanchong_jni.so
 apps/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
