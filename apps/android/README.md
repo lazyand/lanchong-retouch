@@ -79,3 +79,23 @@ data / service；native 在 `app/src/main/cpp/engine_jni.cpp`（llama.cpp
   含构图更久）；RAW 仅处理系统可解码格式。
 - 许可见根目录 `NOTICE` 与 `LICENSE`：VeraRetouch 权重仅学术研究禁商用，发布/商用前
   必须重新核查全部模型许可。
+
+## RAW 显影原型（未真机验证）
+
+- 选图改系统文件选择器 `image/*`（Photo Picker 多半不露 NEF），
+  持久化读权限；JPEG/PNG/HEIC 等非 RAW 路径不变。
+- `ImageStore.loadPreview` 先按文件头魔数判定 RAW（TIFF 头
+  II*\0/MM\0* 覆盖 NEF/CR2/ARW/DNG 等，另含 CR3 ftyp+crx、RAF、
+  ORF、RW2、CRW、X3F、MRW 特征），命中走 LibRaw 显影
+  （`data/RawDeveloper.kt`）：相机白平衡、高光混合重建
+  （highlight=2）、默认标准色调曲线、sRGB、8bit、半尺寸后按
+  maxDim 缩小，软件 Bitmap 喂现有流水线；方向由 LibRaw 按 EXIF
+  校正，不再叠加旋转。
+- 显影失败回退 BitmapFactory 内嵌预览，首页预览下方与诊断日志
+  标注「RAW 显影失败，基于内嵌预览图」；成功标注
+  「RAW 显影（LibRaw 半尺寸）」并记耗时。
+- 依赖 AndroidLibRaw 2.0.7（JitPack，内含 LibRaw 0.21.2，
+  LGPL-2.1 动态链接，见根目录 `NOTICE`）。
+- 未验证：真机 NEF 显影效果/耗时/内存峰值（openFd 内含 unpack
+  全尺寸原始数据，半尺寸只减输出）、竖拍方向、与内嵌预览的
+  亮度/色彩差异；预览与调色各显影一次，未做缓存。

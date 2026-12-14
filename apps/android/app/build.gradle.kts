@@ -54,5 +54,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // 16KB 页对齐要求 ORT >= 1.22.0（1.20.0 的 libonnxruntime4j_jni.so 为 4KB 对齐）
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    // RAW 显影：AndroidLibRaw 2.0.7（内含 LibRaw 0.21.2，LGPL-2.1，动态链接 .so；
+    // 见仓库根目录 NOTICE）。minSdk 24，本工程 minSdk 26 满足。
+    implementation("com.github.dburckh:AndroidLibRaw:2.0.7")
 }

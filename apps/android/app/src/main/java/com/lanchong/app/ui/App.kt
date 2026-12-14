@@ -1,11 +1,11 @@
 package com.lanchong.app.ui
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -98,6 +98,8 @@ fun LanChongApp() {
     var pickedUri by remember { mutableStateOf<Uri?>(null) }
     var preview by remember { mutableStateOf<Bitmap?>(null) }
     var previewFailed by remember { mutableStateOf(false) }
+    // RAW 来源标注（显影成功/回退内嵌预览），非 RAW 为 null 不显示
+    var previewNote by remember { mutableStateOf<String?>(null) }
     var resultBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     // 真原图（未裁剪未调色，详情「按住看原图」用）
@@ -381,21 +383,28 @@ fun LanChongApp() {
 
     // v2.0：选图与开始拆分。选图只回首页显示预览，不自动调色；
     // 点底部「开始调色」才走门禁（权重/参数）并启动流水线。
+    // 用系统文件选择器（image/*）而非 Photo Picker：NEF 等 RAW 在相册选择器
+    // 里多半不露面，文件选择器按 image/* 能选到（image/x-nikon-nef 等）。
     val pickPhoto = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            // 持久化读权限，进程被杀/重启后仍能读这张图（拿不到也不挡当次使用）
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             pickedUri = uri
             preview = null
             previewFailed = false
+            previewNote = null
             savedUri = null
             screen = Screen.Home
         }
     }
     fun launchPicker() {
-        pickPhoto.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+        pickPhoto.launch(arrayOf("image/*"))
     }
     fun startFromHome() {
         val uri = pickedUri
@@ -489,6 +498,7 @@ fun LanChongApp() {
         if (pickedUri == uri) {
             preview = bmp
             previewFailed = bmp == null
+            previewNote = ImageStore.lastLoadNote
         }
     }
 
@@ -559,6 +569,7 @@ fun LanChongApp() {
                     hasPhoto = pickedUri != null,
                     preview = preview,
                     previewFailed = previewFailed,
+                    previewNote = previewNote,
                     smartCropHint = remember(modelsVersion, smartCrop) {
                         when {
                             !smartCrop -> "智能构图：关（直接调色，可在设置打开）"
@@ -964,6 +975,7 @@ private fun HomeScreen(
     hasPhoto: Boolean,
     preview: Bitmap?,
     previewFailed: Boolean,
+    previewNote: String?,
     smartCropHint: String,
     mode: Modes.Mode,
     onModeSelect: (Modes.Mode) -> Unit,
@@ -1051,13 +1063,17 @@ private fun HomeScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "从系统相册选图，不会预先申请任何权限",
+                    "支持 JPEG/PNG/HEIC 与 NEF 等 RAW，不会预先申请任何权限",
                     color = Muted, fontSize = 13.sp
                 )
             }
         }
     }
     Spacer(Modifier.height(8.dp))
+    if (previewNote != null) {
+        Text(previewNote, color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(4.dp))
+    }
     Text(smartCropHint, color = Muted, fontSize = 13.sp)
 
     Spacer(Modifier.height(18.dp))
