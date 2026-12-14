@@ -38,9 +38,55 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
 
 ## 签名
 
-仓库不包含任何签名文件。debug 构建使用 Android 默认 debug 签名即可安装。
-正式发布请自行生成 keystore，并通过 `keystore.properties`（已忽略）或
+### debug 签名（团队统一，必做）
+
+不同机器用各自的默认 debug 签名构建时，覆盖安装会报
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`，只能卸载重装——**这会删除 app 内已导入的
+1.8 GB 模型权重**。因此本项目统一使用一把 debug keystore。
+
+`app/build.gradle.kts` 会读取 `apps/android/keystore/lanchong-debug.jks`。
+该文件**不入库**（`.gitignore` 已忽略 `*.jks`），首次克隆需自行生成：
+
+```bash
+cd apps/android
+mkdir -p keystore
+keytool -genkeypair -v \
+  -keystore keystore/lanchong-debug.jks \
+  -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 \
+  -alias androiddebugkey -storepass android -keypass android \
+  -dname "CN=Android Debug,O=Android,C=US"
+```
+
+生成后构建即自动使用。**多人协作时请各自生成**，或由项目负责人私下分发
+（口令固定为 `android`，仅供本地调试，不要用于任何对外发布）。
+
+> 若文件不存在，Gradle 会回退到 AGP 默认 debug 签名，不报错——但这样又会出现
+> 签名不一致的问题。**建议每次换机器先确认该文件存在。**
+
+### release 签名
+
+正式发布请自行生成 release keystore，通过 `keystore.properties`（已忽略）或
 环境变量注入，**切勿提交 keystore 或密码**。
+
+### 16KB 页对齐
+
+Android 15+ 设备（部分机型内核为 16KB 页）会校验 native 库的 `LOAD` 段对齐。
+所有 `.so` 的 `p_align` 必须 ≥ `2**14`（16384）。
+
+当前 `onnxruntime-android` 已升至 **1.22.0**，其 `libonnxruntime4j_jni.so`
+才满足对齐要求（1.20.0 为 `2**12`，会触发系统兼容性警告）。升级 ORT 前请复查：
+
+```bash
+unzip -o app-debug.apk "lib/arm64-v8a/*" -d /tmp/vfy
+for f in /tmp/vfy/lib/arm64-v8a/*.so; do
+  echo "$f: $(objdump -p "$f" | grep -E '^\s+LOAD' | grep -oE '2\*\*[0-9]+' | sort -u)"
+done
+# 期望全部为 2**14
+```
+
+重新编译 native 库（`build-native.sh`）时需确保链接参数含 16KB 对齐
+（NDK r28+ 默认支持；r27 需加 `-Wl,-z,max-page-size=16384`）。
+
 
 ## 模型权重
 
