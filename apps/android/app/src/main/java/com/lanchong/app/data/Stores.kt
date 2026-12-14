@@ -36,11 +36,14 @@ object ImageStore {
      * 显影失败回退下方 BitmapFactory 内嵌预览原路径并标注；
      * 非 RAW 路径与此前完全一致。
      */
-    fun loadPreview(context: Context, uri: Uri, maxDim: Int = 1600): Bitmap? {
+    fun loadPreview(
+        context: Context, uri: Uri, maxDim: Int = 1600, fullSize: Boolean = false
+    ): Bitmap? {
         if (RawDeveloper.isRaw(context, uri)) {
-            val developed = RawDeveloper.develop(context, uri, maxDim)
+            // fullSize=true 为调色/导出路径：全尺寸显影，半尺寸只用于首页预览
+            val developed = RawDeveloper.develop(context, uri, maxDim, fullSize)
             if (developed != null) {
-                lastLoadNote = "RAW 显影（LibRaw 半尺寸）"
+                lastLoadNote = if (fullSize) "RAW 显影（LibRaw 全尺寸）" else "RAW 显影（LibRaw 半尺寸预览）"
                 return developed
             }
             lastLoadNote = "RAW 显影失败，基于内嵌预览图"
@@ -52,8 +55,13 @@ object ImageStore {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        // 采样只作内存保护：fullSize（调色/导出）不做 2 的幂次减半，
+        // 全尺寸解码后由下方 smoothScale 平滑缩到 maxDim 上限，避免
+        // 长边 8191 全尺寸、8192 突然减半的悬崖。预览路径同理平滑缩放。
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDim) sample *= 2
+        if (!fullSize) {
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDim) sample *= 2
+        }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = resolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
@@ -72,11 +80,36 @@ object ImageStore {
         } catch (e: Exception) {
             0f
         }
-        if (rotation == 0f) return bitmap
-        val matrix = Matrix().apply { postRotate(rotation) }
-        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        if (rotated !== bitmap) bitmap.recycle()
-        return rotated
+        val oriented = if (rotation == 0f) bitmap else {
+            val matrix = Matrix().apply { postRotate(rotation) }
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap) bitmap.recycle()
+            rotated
+        }
+        return smoothScaleDown(oriented, maxDim)
+    }
+
+    /** 平滑等比缩到长边不超过 maxDim（maxDim<=0 不缩）；已不超限原样返回。 */
+    fun smoothScaleDown(bitmap: Bitmap, maxDim: Int): Bitmap {
+        val longEdge = maxOf(bitmap.width, bitmap.height)
+        if (maxDim <= 0 || longEdge <= maxDim) return bitmap
+        val scale = maxDim.toFloat() / longEdge
+        val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        if (scaled !== bitmap) bitmap.recycle()
+        return scaled
+    }
+
+    /** 是否存在实际透明像素（逐行扫描，命中即停；无 alpha 通道直接 false）。 */
+    fun hasTransparentPixels(bitmap: Bitmap): Boolean {
+        if (!bitmap.hasAlpha()) return false
+        val row = IntArray(bitmap.width)
+        for (y in 0 until bitmap.height) {
+            bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
+            for (p in row) if ((p ushr 24) < 0xFF) return true
+        }
+        return false
     }
 
     /**
@@ -124,13 +157,24 @@ object ImageStore {
         }
     }
 
-    /** 保存调色结果图（JPEG）到 Pictures/懒虫调色，永不覆盖原图。quality 来自设置。 */
-    fun saveBitmap(context: Context, bitmap: Bitmap, quality: Int = 95): Uri? {
+    /**
+     * 保存调色结果图到 Pictures/懒虫调色，永不覆盖原图。quality 来自设置。
+     * asPng=true（源图含透明像素）时按 PNG 保存保留透明通道，不再无提示转 JPEG。
+     */
+    fun saveBitmap(
+        context: Context, bitmap: Bitmap, quality: Int = 95, asPng: Boolean = false
+    ): Uri? {
         val resolver = context.contentResolver
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "lanchong_$stamp.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(
+                MediaStore.Images.Media.DISPLAY_NAME,
+                if (asPng) "lanchong_$stamp.png" else "lanchong_$stamp.jpg"
+            )
+            put(
+                MediaStore.Images.Media.MIME_TYPE,
+                if (asPng) "image/png" else "image/jpeg"
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
@@ -145,7 +189,8 @@ object ImageStore {
             val output = resolver.openOutputStream(target)
                 ?: throw IllegalStateException("无法写入结果图")
             output.use { outs ->
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 100), outs)) {
+                val format = if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                if (!bitmap.compress(format, quality.coerceIn(50, 100), outs)) {
                     throw IllegalStateException("结果图编码失败")
                 }
             }
@@ -171,12 +216,15 @@ object ImageStore {
      * 把结果图写到缓存目录并生成分享 Intent（详情页分享用，未保存也能分享）。
      * 阻塞 IO，须在后台线程调用；失败返回 null。
      */
-    fun shareBitmapIntent(context: Context, bitmap: Bitmap, quality: Int = 95): Intent? {
+    fun shareBitmapIntent(
+        context: Context, bitmap: Bitmap, quality: Int = 95, asPng: Boolean = false
+    ): Intent? {
         return try {
             val dir = File(context.cacheDir, "share").apply { mkdirs() }
-            val file = File(dir, "lanchong_share.jpg")
+            val file = File(dir, if (asPng) "lanchong_share.png" else "lanchong_share.jpg")
             file.outputStream().use { outs ->
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 100), outs)) {
+                val format = if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                if (!bitmap.compress(format, quality.coerceIn(50, 100), outs)) {
                     return null
                 }
             }

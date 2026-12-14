@@ -75,13 +75,14 @@ internal fun SettingsScreen(
     TopBar("设置", onBack = onBack)
     Spacer(Modifier.height(16.dp))
 
-    // ---- 模型配置 ----
-    Text("模型配置", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(10.dp))
+    Text("模型", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(4.dp))
+    Text("三个模型包分开导入，全部本地离线运行，照片不出手机。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+    Spacer(Modifier.height(12.dp))
     CardBox {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("权重状态", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("调色模型", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.width(8.dp))
                 if (missing.isEmpty()) Chip("全部就绪", androidx.compose.ui.graphics.Color(0xFFF0FDF4), Green)
                 else Chip("缺 ${missing.size} 个文件", AmberBg, AmberInk)
@@ -110,39 +111,6 @@ internal fun SettingsScreen(
             SecondaryButton("逐个导入单个文件", enabled = !importing, onClick = onImportSingle)
         }
     }
-
-    Spacer(Modifier.height(24.dp))
-
-    // ---- 智能构图（FrameLite 先裁后调）----
-    Text("智能构图", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(10.dp))
-    CardBox {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("先智能构图再调色", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    if (smartCropEnabled) {
-                        "选图后先由构图模型裁出最佳构图，再调色（三模式通用）。" +
-                            "裁得太狠时结果页可一键不用裁剪重跑。"
-                    } else {
-                        "关闭后不裁剪，直接对原图调色。"
-                    },
-                    color = Muted, fontSize = 13.sp, lineHeight = 19.sp
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Switch(
-                checked = smartCropEnabled,
-                onCheckedChange = onSmartCropChange,
-                colors = SwitchDefaults.colors(checkedTrackColor = Primary)
-            )
-        }
-    }
-
     Spacer(Modifier.height(12.dp))
     CardBox {
         Column {
@@ -180,11 +148,71 @@ internal fun SettingsScreen(
             }
         }
     }
-    Spacer(Modifier.height(24.dp))
-
-    // ---- 提示词 ----
-    Text("自动调色提示词", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(12.dp))
+    CardBox {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("翻译模型", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(8.dp))
+                if (hasTranslateModel) {
+                    Chip("专用模型", androidx.compose.ui.graphics.Color(0xFFF0FDF4), Green)
+                } else {
+                    Chip("复用调色大脑", AmberBg, AmberInk)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                translateModelDesc +
+                    " 导入 OPUS-MT 翻译包 zip（约 150 MB）即可，整段翻译约数秒，" +
+                    "与调色权重分开存放，不影响调色。旧版 .gguf 翻译模型仍可导入兼容。",
+                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            SecondaryButton(
+                if (importing) "导入中…（大文件请稍候）" else "导入翻译模型包（.zip）",
+                enabled = !importing,
+                onClick = onImportTranslateModel
+            )
+            if (hasTranslateModel) {
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = onDeleteTranslateModel, enabled = !importing) {
+                    Text("删除专用翻译模型", color = AmberInk, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(28.dp))
+    Text("调色", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(4.dp))
+    Text("构图、提示词、分析翻译与导出精度。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+    Spacer(Modifier.height(12.dp))
+    CardBox {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("先智能构图再调色", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (smartCropEnabled) {
+                        "选图后先由构图模型裁出最佳构图，再调色（三模式通用）。" +
+                            "裁得太狠时结果页可一键不用裁剪重跑。"
+                    } else {
+                        "关闭后不裁剪，直接对原图调色。"
+                    },
+                    color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = smartCropEnabled,
+                onCheckedChange = onSmartCropChange,
+                colors = SwitchDefaults.colors(checkedTrackColor = Primary)
+            )
+        }
+    }
+    Spacer(Modifier.height(12.dp))
     var draft by remember(promptText) { mutableStateOf(promptText) }
     CardBox {
         Column {
@@ -231,12 +259,7 @@ internal fun SettingsScreen(
             color = AmberInk, fontSize = 13.sp, lineHeight = 20.sp
         )
     }
-
-    Spacer(Modifier.height(24.dp))
-
-    // ---- 分析翻译 ----
-    Text("分析说明", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(12.dp))
     CardBox {
         Row(
             Modifier.fillMaxWidth(),
@@ -262,46 +285,49 @@ internal fun SettingsScreen(
             )
         }
     }
-
+    Spacer(Modifier.height(12.dp))
+    CardBox {
+        Column {
+            Text("LUT 精度", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "数值越大，色彩过渡越细腻，但渲染越慢。预览用低档更快出图；" +
+                    "保存或分享时会按导出档重新渲染，不用重新调色。" +
+                    "默认预览 33³、导出 65³。",
+                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            LutSizeRow("预览精度", lutPreviewSize, onLutPreviewChange)
+            Spacer(Modifier.height(12.dp))
+            LutSizeRow("导出精度", lutExportSize, onLutExportChange)
+        }
+    }
     Spacer(Modifier.height(12.dp))
     CardBox {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("翻译模型", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.width(8.dp))
-                if (hasTranslateModel) {
-                    Chip("专用模型", androidx.compose.ui.graphics.Color(0xFFF0FDF4), Green)
-                } else {
-                    Chip("复用调色大脑", AmberBg, AmberInk)
-                }
+                Text("JPEG 保存质量", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.weight(1f))
+                Text("$jpegQuality", color = Primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
-            Spacer(Modifier.height(6.dp))
+            Slider(
+                value = jpegQuality.toFloat(),
+                onValueChange = { onQualityChange(it.roundToInt()) },
+                valueRange = 70f..100f,
+                steps = 29,
+                colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
+            )
             Text(
-                translateModelDesc +
-                    " 导入 OPUS-MT 翻译包 zip（约 150 MB）即可，整段翻译约数秒，" +
-                    "与调色权重分开存放，不影响调色。旧版 .gguf 翻译模型仍可导入兼容。",
+                "保存副本与分享图片的质量，越高文件越大。默认 95。",
                 color = Muted, fontSize = 13.sp, lineHeight = 19.sp
             )
-            Spacer(Modifier.height(14.dp))
-            SecondaryButton(
-                if (importing) "导入中…（大文件请稍候）" else "导入翻译模型包（.zip）",
-                enabled = !importing,
-                onClick = onImportTranslateModel
-            )
-            if (hasTranslateModel) {
-                Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onDeleteTranslateModel, enabled = !importing) {
-                    Text("删除专用翻译模型", color = AmberInk, fontSize = 14.sp)
-                }
-            }
         }
     }
-
-    Spacer(Modifier.height(24.dp))
-
-    // ---- 后台运行 (v2.2 HyperOS 冻结修复引导) ----
-    Text("后台运行", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(28.dp))
+    Text("关于", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(4.dp))
+    Text("后台运行与版本信息。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+    Spacer(Modifier.height(12.dp))
     CardBox {
         Column {
             val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -369,63 +395,13 @@ internal fun SettingsScreen(
             }
         }
     }
-
-    Spacer(Modifier.height(24.dp))
-
-    // ---- LUT 精度（预览/导出分档）----
-    Text("调色精度", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(10.dp))
-    CardBox {
-        Column {
-            Text("LUT 精度", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "数值越大，色彩过渡越细腻，但渲染越慢。预览用低档更快出图；" +
-                    "保存或分享时会按导出档重新渲染，不用重新调色。" +
-                    "默认预览 33³、导出 65³。",
-                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
-            )
-            Spacer(Modifier.height(14.dp))
-            LutSizeRow("预览精度", lutPreviewSize, onLutPreviewChange)
-            Spacer(Modifier.height(12.dp))
-            LutSizeRow("导出精度", lutExportSize, onLutExportChange)
-        }
-    }
-
-    Spacer(Modifier.height(24.dp))
-
-    // ---- 保存质量 ----
-    Text("保存", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(10.dp))
-    CardBox {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("JPEG 保存质量", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.weight(1f))
-                Text("$jpegQuality", color = Primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Slider(
-                value = jpegQuality.toFloat(),
-                onValueChange = { onQualityChange(it.roundToInt()) },
-                valueRange = 70f..100f,
-                steps = 29,
-                colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
-            )
-            Text(
-                "保存副本与分享图片的质量，越高文件越大。默认 95。",
-                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
-            )
-        }
-    }
-
-    Spacer(Modifier.height(24.dp))
+    Spacer(Modifier.height(12.dp))
     Text(
-        "懒虫调色 v2.2 · 纯离线运行，照片不出手机。权重存放在应用目录，卸载应用会一并删除。\n" +
+        "懒虫调色 v2.2.2 · Apache-2.0 开源 · 纯离线运行，照片不出手机。权重存放在应用目录，卸载应用会一并删除。\n" +
             "调色时切到后台会继续处理，进度显示在通知栏；通知权限与电池无限制需开启，否则小米系统会冻结后台处理（见上方「后台运行」）。",
         color = Muted, fontSize = 12.sp, lineHeight = 18.sp
     )
 }
-
 /** LUT 精度三档选择行（17³ 快速 / 33³ 均衡 / 65³ 精细），选中态主蓝填充。 */
 @Composable
 private fun LutSizeRow(label: String, selected: Int, onSelect: (Int) -> Unit) {
