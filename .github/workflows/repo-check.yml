@@ -1,0 +1,115 @@
+name: 仓库检查
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  repo-hygiene:
+    name: 仓库卫生检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 禁止提交模型权重与大文件
+        run: |
+          set -e
+          echo "== 检查模型权重扩展名 =="
+          if git ls-files -z | xargs -0 -r -n1 sh -c '
+            case "$0" in
+              *.gguf|*.mnn|*.onnx|*.safetensors|*.mlmodel|*.pt|*.pth)
+                echo "❌ 模型权重不应入库: $0"; exit 1 ;;
+            esac
+          '; then
+            echo "✅ 未发现模型权重"
+          else
+            exit 1
+          fi
+
+      - name: 禁止提交构建产物与签名文件
+        run: |
+          set -e
+          if git ls-files -z | xargs -0 -r -n1 sh -c '
+            case "$0" in
+              *.apk|*.aab|*.ipa|*.dmg|*.pkg|*.keystore|*.jks|*local.properties|*keystore.properties)
+                echo "❌ 不应入库的文件: $0"; exit 1 ;;
+            esac
+          '; then
+            echo "✅ 未发现构建产物或签名文件"
+          else
+            exit 1
+          fi
+
+      - name: 检查单个文件体积（阈值 5 MB）
+        run: |
+          set -e
+          fail=0
+          while IFS= read -r -d '' f; do
+            size=$(stat -c%s "$f")
+            if [ "$size" -gt 5242880 ]; then
+              echo "❌ 超过 5 MB: $f ($((size / 1024 / 1024)) MB)"
+              fail=1
+            fi
+          done < <(git ls-files -z)
+          if [ "$fail" -eq 1 ]; then
+            echo "请改用 GitHub Releases 分发大文件，或在 PR 中说明理由。"
+            exit 1
+          fi
+          echo "✅ 所有文件均在 5 MB 以内"
+
+      - name: 检查换行符（禁止 CRLF 进入源码）
+        run: |
+          set -e
+          fail=0
+          while IFS= read -r -d '' f; do
+            case "$f" in
+              *.bat|*.cmd|*.ps1) continue ;;
+            esac
+            if grep -qU $'\r' "$f" 2>/dev/null; then
+              echo "❌ 含 CRLF 换行: $f"
+              fail=1
+            fi
+          done < <(git ls-files -z)
+          if [ "$fail" -eq 1 ]; then
+            echo "请按 .gitattributes 统一为 LF。"
+            exit 1
+          fi
+          echo "✅ 换行符检查通过"
+
+      - name: 检查提交信息规范
+        if: github.event_name == 'pull_request'
+        run: |
+          set -e
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          pattern='^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)(\([a-z0-9-]+\))?: .{1,72}$'
+          fail=0
+          while IFS= read -r subject; do
+            if ! echo "$subject" | grep -Eq "$pattern"; then
+              echo "⚠️  不符合 Conventional Commits: $subject"
+              fail=1
+            fi
+          done < <(git log --format=%s "$base..$head")
+          if [ "$fail" -eq 1 ]; then
+            echo "格式：<类型>(<范围>): <描述>，详见 docs/git-workflow.md"
+            exit 1
+          fi
+          echo "✅ 提交信息检查通过"
+
+      - name: 检查是否含本地绝对路径
+        run: |
+          set -e
+          if git grep -nE '(/Users/[A-Za-z0-9._-]+/|/Volumes/[A-Za-z0-9._-]+/)' \
+              -- '*.kt' '*.kts' '*.swift' '*.py' '*.sh' '*.gradle' '*.cmake' 'CMakeLists.txt' \
+              ':!docs/**' ':!*.md'; then
+            echo "❌ 源码中发现本地绝对路径，请改为相对路径或环境变量"
+            exit 1
+          fi
+          echo "✅ 未发现硬编码绝对路径"

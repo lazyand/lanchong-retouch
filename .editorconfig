@@ -1,0 +1,42 @@
+# 编辑器统一配置：https://editorconfig.org
+# 目的：不同 IDE / 编辑器下缩进、换行、字符集保持一致，减少无意义 diff。
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+max_line_length = 120
+
+# Kotlin / Java / C / C++
+[*.{kt,kts,java,c,cc,cpp,h,hpp}]
+indent_size = 4
+
+# Swift / Python / Shell / YAML
+[*.{swift,py,sh,bash,yml,yaml}]
+indent_size = 4
+
+# Gradle Kotlin DSL
+[*.gradle.kts]
+indent_size = 4
+
+# JSON / XML / plist / 工程文件
+[*.{json,xml,plist,entitlements,xcconfig,pbxproj,xcscheme}]
+indent_size = 2
+trim_trailing_whitespace = false
+
+# Markdown：允许行尾双空格换行，不强制折行
+[*.md]
+trim_trailing_whitespace = false
+max_line_length = off
+
+# Makefile 必须用 Tab
+[Makefile]
+indent_style = tab
+indent_size = 4
+
+[*.cmake]
+indent_size = 2

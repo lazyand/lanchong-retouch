@@ -1,0 +1,108 @@
+# ==========================================================================
+# 懒虫调色 · 仓库忽略规则
+# 原则：源码与可复现的构建配置入库；模型权重、构建产物、本地私有配置一律不入库。
+# 新增忽略规则时请写在此文件对应分节，并保持注释说明。
+# ==========================================================================
+
+# --------------------------------------------------------------------------
+# 模型权重（体积 100MB~1.8GB，GitHub 单文件上限 100MB，永不入库）
+# 权重统一放 models/，通过 HuggingFace 下载或 tools/ 脚本转换生成。
+# --------------------------------------------------------------------------
+models/
+*.gguf
+*.mnn
+*.onnx
+*.safetensors
+*.mlmodel
+*.mlpackage/
+*.pt
+*.pth
+*.bin
+# 权重压缩包（导入 app 用的 zip）
+*.zip
+
+# --------------------------------------------------------------------------
+# 发布产物与归档（本地留存，不入库；正式版本通过 GitHub Releases 分发）
+# --------------------------------------------------------------------------
+artifacts/
+*.apk
+*.aab
+*.ipa
+*.dmg
+*.pkg
+*.app/
+
+# --------------------------------------------------------------------------
+# Android
+# --------------------------------------------------------------------------
+apps/android/.gradle/
+apps/android/.kotlin/
+apps/android/build/
+apps/android/app/build/
+apps/android/build-native/
+apps/android/local.properties
+apps/android/captures/
+apps/android/.cxx/
+*.iml
+# 签名文件：绝不入库
+*.keystore
+*.jks
+keystore.properties
+# native 编译产物（预编译 libMNN.so 入库，见 apps/android/README.md）
+apps/android/app/src/main/jniLibs/arm64-v8a/liblanchong_jni.so
+apps/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+# llama.cpp 源码（体积大，按需本地放置）
+apps/android/third_party/
+
+# --------------------------------------------------------------------------
+# macOS / Xcode
+# --------------------------------------------------------------------------
+apps/macos/VeraRetouchCore/model/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+DerivedData/
+build/
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+.swiftpm/
+apps/macos/.build/
+apps/macos/Package.resolved.lock
+
+# --------------------------------------------------------------------------
+# Python（tools/ 下的权重转换脚本）
+# --------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.Python
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# --------------------------------------------------------------------------
+# IDE / 编辑器
+# --------------------------------------------------------------------------
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# --------------------------------------------------------------------------
+# 系统与临时文件
+# --------------------------------------------------------------------------
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+*.log
+*.tmp

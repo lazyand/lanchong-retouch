@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 纯离线：无 INTERNET 权限；选图走系统 Photo Picker，保存走 MediaStore，均无需申请权限 -->
+    <!-- v2.1：调色+翻译全程前台服务，切后台不被冻结停滞。
+         不申请 POST_NOTIFICATIONS：无通知权限时通知不显示、服务照跑，
+         用户可在系统设置里可选开启（设置页已注明）。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- FGS 期间持 partial WakeLock：黑屏也保推理推进，完成/失败/取消立即释放 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v2.2: 必须申请通知权限。无通知权限时 FGS 通知被隐藏, HyperOS 会把进程
+         降级为普通后台并冻结(v2.1 实测切后台卡死), AOSP 上不影响但小米上致命 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <application
+        android:label="懒虫调色"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/Theme.LanChong"
+        android:supportsRtl="true"
+        android:largeHeap="true"
+        android:allowBackup="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- 调色+翻译前台服务：用户前台点击开始后启动，通知显示阶段、点击回 app，
+             完成/失败/取消后停止。specialUse 用途见下方 property。 -->
+        <service
+            android:name=".service.ProcessingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="本地 AI 图片处理：用户主动开始的离线调色与翻译推理（单张数十秒），切后台继续运行并在通知显示进度" />
+        </service>
+        <!-- 详情页分享缓存图用 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.lanchong.app.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

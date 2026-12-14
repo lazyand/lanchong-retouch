@@ -1,0 +1,17 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+build-native/
+local.properties
+*.keystore
+*.jks
+# 模型权重不进仓库
+*.gguf
+*.mnn
+*.onnx
+*.zip
+third_party/
+# native 构建产物（libMNN.so 预编译除外，按需保留）
+app/src/main/jniLibs/arm64-v8a/liblanchong_jni.so
+app/src/main/jniLibs/arm64-v8a/libc++_shared.so

@@ -1,0 +1,77 @@
+# ==========================================================================
+# 懒虫调色 · Git 属性规范
+# 作用：统一换行符、避免二进制文件被 diff/合并破坏、改善语言统计。
+# ==========================================================================
+
+# 默认：文本文件统一 LF 换行（跨 macOS / Linux / Windows 协作）
+* text=auto eol=lf
+
+# --------------------------------------------------------------------------
+# 脚本必须保持 LF，否则在 Linux/macOS 上无法执行
+# --------------------------------------------------------------------------
+*.sh      text eol=lf
+*.bash    text eol=lf
+*.py      text eol=lf
+*.kt      text eol=lf
+*.kts     text eol=lf
+*.swift   text eol=lf
+*.java    text eol=lf
+*.gradle  text eol=lf
+*.cmake   text eol=lf
+CMakeLists.txt text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+*.md      text eol=lf
+*.json    text eol=lf
+*.xml     text eol=lf
+*.plist   text eol=lf
+*.xcconfig text eol=lf
+*.entitlements text eol=lf
+*.pbxproj text eol=lf
+*.xcscheme text eol=lf
+*.txt     text eol=lf
+
+# Windows 专用脚本保留 CRLF
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+*.ps1     text eol=crlf
+
+# --------------------------------------------------------------------------
+# 二进制文件：禁止 diff、合并与文本换行转换
+# --------------------------------------------------------------------------
+*.so      binary
+*.dylib   binary
+*.a       binary
+*.jar     binary
+*.zip     binary
+*.apk     binary
+*.aab     binary
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.gif     binary
+*.webp    binary
+*.ico     binary
+*.icns    binary
+*.ttf     binary
+*.otf     binary
+*.woff    binary
+*.woff2   binary
+*.gguf    binary
+*.mnn     binary
+*.onnx    binary
+*.safetensors binary
+*.pdf     binary
+
+# --------------------------------------------------------------------------
+# Xcode 工程文件：减少无意义冲突（合并时以人读 diff 为准）
+# --------------------------------------------------------------------------
+*.pbxproj -text merge=union
+
+# --------------------------------------------------------------------------
+# GitHub 语言统计：标记生成/第三方代码，避免污染主语言占比
+# --------------------------------------------------------------------------
+apps/android/app/src/main/cpp/include/MNN/** linguist-vendored
+apps/macos/get_pretrained_mlx_model.sh linguist-vendored
+docs/** linguist-documentation
+tools/** linguist-vendored=false

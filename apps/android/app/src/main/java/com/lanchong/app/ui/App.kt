@@ -1,0 +1,1388 @@
+package com.lanchong.app.ui
+
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lanchong.app.data.ImageStore
+import com.lanchong.app.data.ModelStore
+import com.lanchong.app.data.SettingsStore
+import com.lanchong.app.engine.Modes
+import com.lanchong.app.engine.RetouchCancelled
+import com.lanchong.app.engine.RetouchPipeline
+import com.lanchong.app.service.ProcessingService
+import com.lanchong.app.translate.AnalysisTranslator
+import com.lanchong.app.translate.TranslateCancelled
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+// 浅色清爽视觉：主蓝只用于可操作/选中态
+internal val Bg = Color(0xFFF8FAFC)
+internal val Primary = Color(0xFF2563EB)
+internal val Ink = Color(0xFF0F172A)
+internal val Muted = Color(0xFF64748B)
+internal val Line = Color(0xFFE2E8F0)
+internal val AmberBg = Color(0xFFFFF7ED)
+internal val AmberInk = Color(0xFF9A3412)
+internal val AmberLine = Color(0xFFFDBA74)
+internal val Green = Color(0xFF16A34A)
+internal val Red = Color(0xFFDC2626)
+
+private enum class Screen { Home, Analyzing, Result, Detail, Saved, Models, Settings, Failed }
+
+@Composable
+fun LanChongApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+
+    var screen by remember { mutableStateOf(Screen.Home) }
+    var pickedUri by remember { mutableStateOf<Uri?>(null) }
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    var previewFailed by remember { mutableStateOf(false) }
+    var resultBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    // 真原图（未裁剪未调色，详情「按住看原图」用）
+    var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var sharing by remember { mutableStateOf(false) }
+    var modelsReturn by remember { mutableStateOf(Screen.Home) }
+    // 设置（持久化，真实生效）
+    var promptText by remember { mutableStateOf(SettingsStore.prompt(context)) }
+    var translateEnabled by remember { mutableStateOf(SettingsStore.translate(context)) }
+    var smartCrop by remember { mutableStateOf(SettingsStore.smartCrop(context)) }
+    // 本次结果的智能构图状态（结果页标注/警告/详情左图标签用）
+    var cropApplied by remember { mutableStateOf(false) }
+    var cropAreaRatio by remember { mutableStateOf<Float?>(null) }
+    var cropNote by remember { mutableStateOf<String?>(null) }
+    var jpegQuality by remember { mutableIntStateOf(SettingsStore.jpegQuality(context)) }
+    var analysisEn by remember { mutableStateOf("") }
+    var analysisZh by remember { mutableStateOf("") }
+    var translateFailed by remember { mutableStateOf(false) }
+    var translateError by remember { mutableStateOf("") }
+    var translating by remember { mutableStateOf(false) }
+    var timingsText by remember { mutableStateOf("") }
+    var stageText by remember { mutableStateOf("") }
+    var streamText by remember { mutableStateOf("") }
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    // 计时起始时间戳（elapsedRealtime）：显示值=时间戳差，进程被冻结恢复后仍是真实耗时
+    var analyzeStartElapsed by remember { mutableLongStateOf(0L) }
+    var errorMsg by remember { mutableStateOf("") }
+    var cancelling by remember { mutableStateOf(false) }
+    val cancelFlag = remember { AtomicBoolean(false) }
+    var savedUri by remember { mutableStateOf<Uri?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var importMode by remember { mutableIntStateOf(0) } // 0=权重zip 1=单个文件 2=翻译模型 3=构图模型
+    // 调色模式与各模式配置（界面中文，prompt 英文）
+    var mode by remember { mutableStateOf(Modes.Mode.Auto) }
+    var styleTagZh by remember { mutableStateOf<String?>("梦幻粉") }
+    var styleCustom by remember { mutableStateOf("") }
+    var paramValues by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
+    var mixerExpanded by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    var modelsVersion by remember { mutableIntStateOf(0) }
+    var modelFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var missing by remember { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
+
+    LaunchedEffect(screen, modelsVersion) {
+        withContext(Dispatchers.IO) {
+            modelFiles = ModelStore.listModels(context)
+            missing = ModelStore.missingFiles(context)
+        }
+    }
+    LaunchedEffect(toast) {
+        if (toast != null) { delay(3000); toast = null }
+    }
+    LaunchedEffect(screen) {
+        if (screen == Screen.Analyzing) {
+            // delay 只作刷新节拍；显示值始终是时间戳差，
+            // 后台冻结恢复后第一拍即显示真实耗时（旧版 delay 计数冻结时也停）。
+            while (screen == Screen.Analyzing) {
+                elapsedSec = ((SystemClock.elapsedRealtime() - analyzeStartElapsed) / 1000)
+                    .toInt().coerceAtLeast(0)
+                delay(500)
+            }
+        }
+    }
+
+    var pendingStart by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
+    var notifPermAnswered by remember { mutableIntStateOf(0) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        com.lanchong.app.service.DiagLog.log(context, "通知权限请求结果 granted=$granted")
+        notifPermAnswered++
+    }
+    fun startRetouch(uri: Uri, forceNoCrop: Boolean = false) {
+        // v2.2: 无通知权限时 HyperOS 隐藏 FGS 通知并冻结进程, 开始前先申请
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingStart = uri to forceNoCrop
+            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        pendingStart = uri to forceNoCrop
+        notifPermAnswered++
+    }
+    fun startRetouchInternal(uri: Uri, forceNoCrop: Boolean = false) {
+        val cropEnabled = smartCrop && !forceNoCrop
+        cancelFlag.set(false)
+        cancelling = false
+        streamText = ""
+        stageText = "正在准备…"
+        resultBitmap = null
+        sourceBitmap = null
+        originalBitmap = null
+        cropApplied = false
+        cropAreaRatio = null
+        cropNote = null
+        analysisEn = ""
+        analysisZh = ""
+        translateFailed = false
+        elapsedSec = 0
+        analyzeStartElapsed = SystemClock.elapsedRealtime()
+        screen = Screen.Analyzing
+        // 前台点击开始时启动前台服务（Android 14+ 合规）：调色+翻译全程
+        // 切后台继续跑，通知显示阶段；完成/失败/取消在 finally 停止。
+        ProcessingService.start(context, stageText)
+        scope.launch(Dispatchers.Default) {
+            var finishedOk = false
+            try {
+                val prompt = when (mode) {
+                    Modes.Mode.Style -> {
+                        val instruction = if (styleCustom.isNotBlank()) {
+                            Modes.convertStyleInput(styleCustom)
+                        } else {
+                            val en = Modes.STYLE_TAGS
+                                .firstOrNull { it.first == styleTagZh }?.second
+                                ?: "Dreamy Pink"
+                            Modes.styleInstructionForTag(en)
+                        }
+                        Modes.stylePrompt(instruction)
+                    }
+                    Modes.Mode.Param -> Modes.paramPrompt(paramValues)
+                    else -> SettingsStore.prompt(context)
+                }
+                val result = RetouchPipeline.run(
+                    context = context,
+                    uri = uri,
+                    prompt = prompt,
+                    isCancelled = { cancelFlag.get() },
+                    onStage = { stage ->
+                        scope.launch(Dispatchers.Main) { stageText = stage }
+                        ProcessingService.update(context, stage)
+                    },
+                    onPiece = { piece ->
+                        scope.launch(Dispatchers.Main) { streamText += piece }
+                    },
+                    mask = if (mode == Modes.Mode.Param) {
+                        Modes.paramMask(paramValues)
+                    } else null,
+                    cropEnabled = cropEnabled
+                )
+                // 翻译第二遍（设置开启时）：阶段提示「正在翻译成中文…」，
+                // 失败不挡结果图，结果页显示翻译失败+重试，绝不展示乱译。
+                var zh = ""
+                var zhFailed = false
+                var zhError = ""
+                var translateSec = 0.0
+                if (SettingsStore.translate(context) && result.analysisEn.isNotBlank()) {
+                    val t0 = System.nanoTime()
+                    try {
+                        zh = AnalysisTranslator.translate(
+                            context, result.analysisEn,
+                            isCancelled = { cancelFlag.get() },
+                            onStage = { stage ->
+                                scope.launch(Dispatchers.Main) { stageText = stage }
+                                ProcessingService.update(context, stage)
+                            }
+                        )
+                    } catch (e: TranslateCancelled) {
+                        throw RetouchCancelled()
+                    } catch (t: Throwable) {
+                        zhFailed = true
+                        zhError = t.message ?: ""
+                    }
+                    translateSec = (System.nanoTime() - t0) / 1e9
+                }
+                withContext(Dispatchers.Main) {
+                    resultBitmap = result.bitmap
+                    sourceBitmap = result.sourceBitmap
+                    originalBitmap = result.originalBitmap
+                    cropApplied = result.cropBox != null && result.cropNote == null
+                    cropAreaRatio = result.cropAreaRatio
+                    cropNote = result.cropNote
+                    // preview 保留：回首页仍显示已选照片，可换模式再调
+                    analysisEn = result.analysisEn
+                    analysisZh = zh
+                    translateFailed = zhFailed
+                    translateError = zhError
+                    val timings = result.stageSeconds.toMutableMap()
+                    if (translateSec > 0) timings["翻译"] = translateSec
+                    timingsText = timings.entries.joinToString(" · ") { (k, v) ->
+                        "$k ${"%.1f".format(v)}s"
+                    }
+                    screen = Screen.Result
+                    finishedOk = true
+                }
+            } catch (e: RetouchCancelled) {
+                withContext(Dispatchers.Main) {
+                    cancelling = false
+                    screen = Screen.Home
+                    toast = "已取消"
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    cancelling = false
+                    errorMsg = e.message ?: "调色失败，请重试"
+                    screen = Screen.Failed
+                }
+            } finally {
+                // 成功发完成通知（切后台时能知道好了），失败/取消直接停不常驻
+                ProcessingService.stop(
+                    context,
+                    if (finishedOk) "调色完成，点开查看结果" else null
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(notifPermAnswered) {
+        if (notifPermAnswered > 0) {
+            pendingStart?.let { (u, f) -> pendingStart = null; startRetouchInternal(u, f) }
+        }
+    }
+    fun retryTranslate() {
+        if (translating || analysisEn.isBlank()) return
+        translating = true
+        cancelFlag.set(false)
+        ProcessingService.start(context, "正在翻译成中文…")
+        scope.launch(Dispatchers.Default) {
+            var finishedOk = false
+            try {
+                val zh = AnalysisTranslator.translate(
+                    context, analysisEn,
+                    isCancelled = { cancelFlag.get() },
+                    onStage = { stage -> ProcessingService.update(context, stage) }
+                )
+                withContext(Dispatchers.Main) {
+                    analysisZh = zh
+                    translateFailed = false
+                    translateError = ""
+                    translating = false
+                    finishedOk = true
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    translateFailed = true
+                    translateError = t.message ?: ""
+                    translating = false
+                    toast = "翻译仍失败，可导入专用翻译模型或在设置关闭翻译看英文"
+                }
+            } finally {
+                ProcessingService.stop(
+                    context,
+                    if (finishedOk) "翻译完成，点开查看" else null
+                )
+            }
+        }
+    }
+
+    // v2.0：选图与开始拆分。选图只回首页显示预览，不自动调色；
+    // 点底部「开始调色」才走门禁（权重/参数）并启动流水线。
+    val pickPhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pickedUri = uri
+            preview = null
+            previewFailed = false
+            savedUri = null
+            screen = Screen.Home
+        }
+    }
+    fun launchPicker() {
+        pickPhoto.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+    fun startFromHome() {
+        val uri = pickedUri
+        if (uri == null) {
+            // 未选图点开始：先选图（选完回首页，再点开始）
+            launchPicker()
+            return
+        }
+        if (missing.isNotEmpty()) {
+            toast = "权重不完整，先导入权重包"
+            screen = Screen.Settings
+            return
+        }
+        if (mode == Modes.Mode.Param &&
+            paramValues.values.all { kotlin.math.abs(it) < 0.01f }
+        ) {
+            toast = "参数全为 0，先拖动滑杆设定目标参数"
+            return
+        }
+        startRetouch(uri)
+    }
+    /** 结果/失败/已保存页「重新选图」：回首页并打开相册，选完点开始调色。 */
+    fun repickToHome() {
+        screen = Screen.Home
+        launchPicker()
+    }
+
+    val importFile = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && !importing) {
+            importing = true
+            val mode = importMode
+            scope.launch {
+                val message = withContext(Dispatchers.IO) {
+                    if (mode == 3) {
+                        val imported = ModelStore.importFrameliteZip(context, uri)
+                        when {
+                            ModelStore.frameliteReady(context) ->
+                                "构图模型导入完成，下次选图先智能构图再调色"
+                            imported.isEmpty() ->
+                                "构图模型导入失败：zip 里没有找到 FrameLite 模型文件"
+                            else ->
+                                "已导入 ${imported.size} 个文件，构图模型不完整（需语言+视觉两件套），请重新导入完整 zip"
+                        }
+                    } else if (mode == 2) {
+                        val name = ModelStore.displayName(context, uri)
+                        if (name.endsWith(".zip", true)) {
+                            val imported = ModelStore.importOpusTranslateZip(context, uri)
+                            when {
+                                ModelStore.opusTranslateReady(context) ->
+                                    "OPUS-MT 翻译包导入完成，整段翻译约数秒，下次调色生效"
+                                imported.isEmpty() ->
+                                    "翻译包导入失败：zip 里没有找到 OPUS-MT 模型文件"
+                                else ->
+                                    "已导入 ${imported.size} 个文件，翻译包不完整，请重新导入完整 zip"
+                            }
+                        } else {
+                            val file = ModelStore.importTranslateModel(context, uri)
+                            if (file != null) {
+                                "旧版翻译模型导入完成（${ModelStore.formatSize(file.length())}），下次调色生效"
+                            } else {
+                                "翻译模型导入失败：请选择 OPUS-MT 翻译包 .zip（或旧版 .gguf）"
+                            }
+                        }
+                    } else if (mode == 0) {
+                        val imported = ModelStore.importWeightsZip(context, uri)
+                        val stillMissing = ModelStore.missingFiles(context)
+                        when {
+                            imported.isEmpty() -> "导入失败：zip 里没有找到 .mnn/.gguf 权重文件"
+                            stillMissing.isEmpty() -> "权重包导入完成，全部就绪"
+                            else -> "已导入 ${imported.size} 个文件，还缺 ${stillMissing.size} 个"
+                        }
+                    } else {
+                        val file = ModelStore.importModel(context, uri)
+                        if (file != null) "已导入 ${file.name}（${ModelStore.formatSize(file.length())}）"
+                        else "导入失败，请换一个文件重试"
+                    }
+                }
+                importing = false
+                modelsVersion++
+                toast = message
+            }
+        }
+    }
+
+    // 分析页预览解码（降采样 + EXIF 校正）
+    LaunchedEffect(pickedUri) {
+        val uri = pickedUri ?: return@LaunchedEffect
+        val bmp = withContext(Dispatchers.IO) { ImageStore.loadPreview(context, uri) }
+        if (pickedUri == uri) {
+            preview = bmp
+            previewFailed = bmp == null
+        }
+    }
+
+    BackHandler(enabled = screen != Screen.Home && screen != Screen.Analyzing) {
+        screen = when (screen) {
+            Screen.Detail -> Screen.Result
+            Screen.Models -> modelsReturn
+            else -> Screen.Home
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Bg)) {
+        if (screen == Screen.Detail && resultBitmap != null) {
+            DetailScreen(
+                resultBitmap = resultBitmap!!,
+                sourceBitmap = sourceBitmap,
+                originalBitmap = originalBitmap,
+                sourceLabel = if (cropApplied) "构图后" else "原图",
+                sharing = sharing,
+                onBack = { screen = Screen.Result },
+                onShare = {
+                    val bmp = resultBitmap
+                    if (bmp != null && !sharing) {
+                        sharing = true
+                        scope.launch {
+                            val intent = withContext(Dispatchers.IO) {
+                                ImageStore.shareBitmapIntent(context, bmp, jpegQuality)
+                            }
+                            sharing = false
+                            if (intent != null) {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent.createChooser(intent, "分享照片")
+                                    )
+                                }.onFailure { toast = "没有可用的分享应用" }
+                            } else {
+                                toast = "分享准备失败，请重试"
+                            }
+                        }
+                    }
+                }
+            )
+        } else Column(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+        ) {
+            when (screen) {
+                Screen.Home -> HomeScreen(
+                    missing = missing,
+                    hasPhoto = pickedUri != null,
+                    preview = preview,
+                    previewFailed = previewFailed,
+                    smartCropHint = remember(modelsVersion, smartCrop) {
+                        when {
+                            !smartCrop -> "智能构图：关（直接调色，可在设置打开）"
+                            ModelStore.frameliteReady(context) ->
+                                "智能构图：开（先构图裁剪再调色）"
+                            else -> "智能构图：开，但构图模型未导入，本次将跳过裁剪（设置可导入）"
+                        }
+                    },
+                    mode = mode,
+                    onModeSelect = { mode = it },
+                    styleTagZh = styleTagZh,
+                    onStyleTag = { styleTagZh = it; styleCustom = "" },
+                    styleCustom = styleCustom,
+                    onStyleCustom = { styleCustom = it },
+                    paramValues = paramValues,
+                    onParamChange = { key, value ->
+                        paramValues = paramValues + (key to value)
+                    },
+                    mixerExpanded = mixerExpanded,
+                    onToggleMixer = { mixerExpanded = !mixerExpanded },
+                    onParamReset = { paramValues = emptyMap() },
+                    onPickPhoto = { launchPicker() },
+                    onStart = { startFromHome() },
+                    onSettings = { screen = Screen.Settings }
+                )
+                Screen.Analyzing -> AnalyzingScreen(
+                    preview = preview,
+                    previewFailed = previewFailed,
+                    stageText = if (cancelling) "正在取消…" else stageText,
+                    elapsedSec = elapsedSec,
+                    streamText = streamText,
+                    translateEnabled = translateEnabled,
+                    cancelling = cancelling,
+                    onCancel = {
+                        cancelling = true
+                        cancelFlag.set(true)
+                        ProcessingService.update(context, "正在取消…")
+                    }
+                )
+                Screen.Result -> ResultScreen(
+                    resultBitmap = resultBitmap,
+                    analysisEn = analysisEn,
+                    analysisZh = analysisZh,
+                    translateFailed = translateFailed,
+                    translateError = translateError,
+                    translating = translating,
+                    onRetryTranslate = { retryTranslate() },
+                    timingsText = timingsText,
+                    translateEnabled = translateEnabled,
+                    cropApplied = cropApplied,
+                    cropAreaRatio = cropAreaRatio,
+                    cropNote = cropNote,
+                    onRerunNoCrop = {
+                        pickedUri?.let { startRetouch(it, forceNoCrop = true) }
+                    },
+                    onImageClick = { screen = Screen.Detail },
+                    onCopy = {
+                        val text = if (translateEnabled) analysisZh else analysisEn
+                        if (text.isNotBlank()) {
+                            clipboard.setText(AnnotatedString(text))
+                            toast = "已复制"
+                        } else {
+                            toast = "暂无可复制的分析文本"
+                        }
+                    },
+                    saving = saving,
+                    onSave = {
+                        val bmp = resultBitmap
+                        if (bmp != null && !saving) {
+                            saving = true
+                            scope.launch {
+                                val out = withContext(Dispatchers.IO) {
+                                    ImageStore.saveBitmap(context, bmp, jpegQuality)
+                                }
+                                saving = false
+                                if (out != null) {
+                                    savedUri = out
+                                    screen = Screen.Saved
+                                } else {
+                                    toast = "保存失败，请重试"
+                                }
+                            }
+                        }
+                    },
+                    onRepick = { repickToHome() },
+                    onHome = { screen = Screen.Home }
+                )
+                Screen.Failed -> FailedScreen(
+                    message = errorMsg,
+                    onRepick = { repickToHome() },
+                    onModels = { screen = Screen.Settings },
+                    onHome = { screen = Screen.Home }
+                )
+                Screen.Saved -> SavedScreen(
+                    onAgain = { repickToHome() },
+                    onShare = {
+                        savedUri?.let { uri ->
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent.createChooser(
+                                        ImageStore.shareIntent(uri), "分享照片"
+                                    )
+                                )
+                            }.onFailure { toast = "没有可用的分享应用" }
+                        }
+                    },
+                    onHome = { screen = Screen.Home }
+                )
+                Screen.Models -> ModelsScreen(
+                    modelFiles = modelFiles,
+                    missing = missing,
+                    modelsPath = remember(modelsVersion) {
+                        ModelStore.modelsDir(context).absolutePath
+                    },
+                    importing = importing,
+                    onImportZip = {
+                        importMode = 0
+                        importFile.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    },
+                    onImportSingle = {
+                        importMode = 1
+                        importFile.launch(arrayOf("*/*"))
+                    },
+                    onDelete = { file ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                            modelsVersion++
+                            toast = "已删除 ${file.name}"
+                        }
+                    },
+                    onBack = { screen = modelsReturn }
+                )
+                Screen.Settings -> SettingsScreen(
+                    missing = missing,
+                    modelFiles = modelFiles,
+                    importing = importing,
+                    onImportZip = {
+                        importMode = 0
+                        importFile.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    },
+                    onImportSingle = {
+                        importMode = 1
+                        importFile.launch(arrayOf("*/*"))
+                    },
+                    onManageModels = { modelsReturn = Screen.Settings; screen = Screen.Models },
+                    smartCropEnabled = smartCrop,
+                    onSmartCropChange = { value ->
+                        smartCrop = value
+                        SettingsStore.setSmartCrop(context, value)
+                    },
+                    frameliteReady = remember(modelsVersion) {
+                        ModelStore.frameliteReady(context)
+                    },
+                    frameliteBytes = remember(modelsVersion) {
+                        ModelStore.frameliteBytes(context)
+                    },
+                    onImportFrameliteModel = {
+                        importMode = 3
+                        importFile.launch(arrayOf("*/*"))
+                    },
+                    onDeleteFrameliteModel = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                ModelStore.deleteFrameliteModel(context)
+                            }
+                            modelsVersion++
+                            toast = "已删除构图模型，之后不裁剪直接调色"
+                        }
+                    },
+                    promptText = promptText,
+                    onSavePrompt = { value ->
+                        SettingsStore.setPrompt(context, value)
+                        promptText = SettingsStore.prompt(context)
+                        toast = "提示词已保存，下次调色生效"
+                    },
+                    onResetPrompt = {
+                        SettingsStore.resetPrompt(context)
+                        promptText = SettingsStore.DEFAULT_PROMPT
+                        toast = "已恢复默认提示词"
+                    },
+                    translateEnabled = translateEnabled,
+                    onTranslateChange = { value ->
+                        translateEnabled = value
+                        SettingsStore.setTranslate(context, value)
+                    },
+                    translateModelDesc = remember(modelsVersion) {
+                        AnalysisTranslator.activeModelDesc(context)
+                    },
+                    hasTranslateModel = remember(modelsVersion) {
+                        AnalysisTranslator.hasDedicatedModel(context)
+                    },
+                    onImportTranslateModel = {
+                        importMode = 2
+                        importFile.launch(arrayOf("*/*"))
+                    },
+                    onDeleteTranslateModel = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                ModelStore.deleteTranslateModel(context)
+                            }
+                            modelsVersion++
+                            toast = "已删除专用翻译模型，改用调色大脑翻译（慢）"
+                        }
+                    },
+                    jpegQuality = jpegQuality,
+                    onQualityChange = { value ->
+                        jpegQuality = value
+                        SettingsStore.setJpegQuality(context, value)
+                    },
+                    onBack = { screen = Screen.Home }
+                )
+                Screen.Detail -> Unit // 全屏详情在上方单独渲染
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+
+        toast?.let { msg ->
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(20.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Ink)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Text(msg, color = Color.White, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+// ---------- 通用组件 ----------
+
+@Composable
+internal fun CardBox(
+    modifier: Modifier = Modifier,
+    bg: Color = Color.White,
+    borderColor: Color = Line,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(24.dp))
+            .padding(16.dp)
+    ) { content() }
+}
+
+@Composable
+internal fun Chip(text: String, bg: Color, ink: Color) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) { Text(text, color = ink, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
+}
+
+@Composable
+internal fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Primary)
+    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.Medium) }
+}
+
+@Composable
+internal fun SecondaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+        shape = RoundedCornerShape(16.dp)
+    ) { Text(text, color = Ink, fontSize = 16.sp) }
+}
+
+@Composable
+private fun PhotoCard(
+    bitmap: Bitmap?,
+    failed: Boolean,
+    emptyText: String,
+    onClick: (() -> Unit)? = null
+) {
+    CardBox {
+        when {
+            bitmap != null -> Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "照片",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(bitmap.width.toFloat() / bitmap.height.toFloat())
+                    .clip(RoundedCornerShape(16.dp))
+                    .then(
+                        if (onClick != null) Modifier.clickable { onClick() }
+                        else Modifier
+                    ),
+                contentScale = ContentScale.Fit
+            )
+            failed -> Box(
+                Modifier.fillMaxWidth().height(220.dp),
+                contentAlignment = Alignment.Center
+            ) { Text("这张照片无法预览（格式不受支持）", color = Muted, fontSize = 14.sp) }
+            else -> Box(
+                Modifier.fillMaxWidth().height(220.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Primary)
+                    Spacer(Modifier.height(10.dp))
+                    Text(emptyText, color = Muted, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TopBar(title: String, onBack: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) {
+            TextButton(onClick = onBack) { Text("‹ 返回", color = Primary, fontSize = 15.sp) }
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(title, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.weight(1f))
+        trailing()
+    }
+}
+
+// ---------- 首页 ----------
+
+@Composable
+private fun ModeCard(
+    m: Modes.Mode,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White)
+            .border(
+                if (selected) 2.dp else 1.dp,
+                if (selected) Primary else Line,
+                RoundedCornerShape(20.dp)
+            )
+            .clickable { onClick() }
+            .padding(14.dp)
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    m.label,
+                    color = if (selected) Primary else Ink,
+                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold
+                )
+                if (m == Modes.Mode.Auto) {
+                    Spacer(Modifier.width(6.dp))
+                    Chip("主流程", Color(0xFFEFF6FF), Primary)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(m.desc, color = Muted, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    missing: List<Triple<String, String, Long>>,
+    hasPhoto: Boolean,
+    preview: Bitmap?,
+    previewFailed: Boolean,
+    smartCropHint: String,
+    mode: Modes.Mode,
+    onModeSelect: (Modes.Mode) -> Unit,
+    styleTagZh: String?,
+    onStyleTag: (String) -> Unit,
+    styleCustom: String,
+    onStyleCustom: (String) -> Unit,
+    paramValues: Map<String, Float>,
+    onParamChange: (String, Float) -> Unit,
+    mixerExpanded: Boolean,
+    onToggleMixer: () -> Unit,
+    onParamReset: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onStart: () -> Unit,
+    onSettings: () -> Unit
+) {
+    TopBar("懒虫调色") {
+        TextButton(onClick = onSettings) { Text("设置", color = Primary, fontSize = 15.sp) }
+    }
+    Text("AI 智能调色 · 纯离线，照片不出手机", color = Muted, fontSize = 14.sp)
+    Spacer(Modifier.height(16.dp))
+
+    // 顶部选图区：点击选图，选完显示预览（等比完整不拉伸），点预览更换
+    Text("选择照片", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(10.dp))
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color.White)
+            .border(1.dp, if (hasPhoto) Line else Primary, RoundedCornerShape(24.dp))
+            .clickable { onPickPhoto() }
+            .padding(12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            preview != null -> Box(contentAlignment = Alignment.TopEnd) {
+                Image(
+                    bitmap = preview.asImageBitmap(),
+                    contentDescription = "已选照片",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(RoundedCornerShape(16.dp)),
+                    contentScale = ContentScale.Fit
+                )
+                Box(
+                    Modifier
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("更换照片", color = Color.White, fontSize = 12.sp)
+                }
+            }
+            hasPhoto && previewFailed -> Column(
+                Modifier.fillMaxWidth().height(200.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("这张照片无法预览（格式不受支持）", color = Muted, fontSize = 14.sp)
+                Spacer(Modifier.height(6.dp))
+                Text("点击重新选择", color = Primary, fontSize = 14.sp)
+            }
+            hasPhoto -> Column(
+                Modifier.fillMaxWidth().height(200.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                CircularProgressIndicator(color = Primary)
+                Spacer(Modifier.height(10.dp))
+                Text("读取照片中…", color = Muted, fontSize = 14.sp)
+            }
+            else -> Column(
+                Modifier.fillMaxWidth().height(200.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("＋", color = Primary, fontSize = 36.sp, fontWeight = FontWeight.Light)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "点击选择照片", color = Primary,
+                    fontSize = 16.sp, fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "从系统相册选图，不会预先申请任何权限",
+                    color = Muted, fontSize = 13.sp
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(smartCropHint, color = Muted, fontSize = 13.sp)
+
+    Spacer(Modifier.height(18.dp))
+    Text("调色模式", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(10.dp))
+    // 三卡布局：自动（主流程）整行，风格/参数并排，不留空位
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ModeCard(Modes.Mode.Auto, mode == Modes.Mode.Auto, Modifier.fillMaxWidth()) {
+            onModeSelect(Modes.Mode.Auto)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ModeCard(Modes.Mode.Style, mode == Modes.Mode.Style, Modifier.weight(1f)) {
+                onModeSelect(Modes.Mode.Style)
+            }
+            ModeCard(Modes.Mode.Param, mode == Modes.Mode.Param, Modifier.weight(1f)) {
+                onModeSelect(Modes.Mode.Param)
+            }
+        }
+    }
+
+    when (mode) {
+        Modes.Mode.Style -> {
+            Spacer(Modifier.height(16.dp))
+            StylePanel(styleTagZh, onStyleTag, styleCustom, onStyleCustom)
+        }
+        Modes.Mode.Param -> {
+            Spacer(Modifier.height(16.dp))
+            ParamPanel(
+                paramValues, onParamChange, mixerExpanded, onToggleMixer, onParamReset
+            )
+        }
+        Modes.Mode.Auto -> Unit
+    }
+
+    Spacer(Modifier.height(20.dp))
+    // 底部主按钮：未选图点击先选图；权重不齐点击跳设置导入
+    PrimaryButton(
+        when {
+            missing.isNotEmpty() -> "先导入权重包"
+            else -> "开始调色"
+        },
+        onClick = onStart
+    )
+    Spacer(Modifier.height(12.dp))
+    Text(
+        when {
+            missing.isNotEmpty() -> "调色权重不完整，导入后即可开始。单张约需几十秒（真机为准）。"
+            !hasPhoto -> "先选一张照片，再点开始调色。单张约需几十秒（真机为准）。"
+            else -> "单张约需几十秒（真机为准），全程纯离线在本机计算。"
+        },
+        color = Muted, fontSize = 13.sp,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+// ---------- 分析中 ----------
+
+@Composable
+private fun AnalyzingScreen(
+    preview: Bitmap?,
+    previewFailed: Boolean,
+    stageText: String,
+    elapsedSec: Int,
+    streamText: String,
+    translateEnabled: Boolean,
+    cancelling: Boolean,
+    onCancel: () -> Unit
+) {
+    TopBar("正在调色")
+    Spacer(Modifier.height(12.dp))
+    PhotoCard(preview, previewFailed, "读取照片中…")
+    Spacer(Modifier.height(20.dp))
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        CircularProgressIndicator(color = Primary, modifier = Modifier.size(40.dp))
+        Spacer(Modifier.height(14.dp))
+        Text(stageText, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "实际运行耗时 ${elapsedSec} 秒 · 切后台/黑屏也会继续 · 纯离线在本机计算",
+            color = Muted, fontSize = 13.sp
+        )
+    }
+    if (streamText.isNotBlank()) {
+        Spacer(Modifier.height(16.dp))
+        CardBox {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("分析说明", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp))
+                    Chip("英文生成中", Color(0xFFEFF6FF), Primary)
+                }
+                Spacer(Modifier.height(10.dp))
+                val cleaned = remember(streamText) { RetouchPipeline.cleanAnalysis(streamText) }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(cleaned, color = Ink, fontSize = 14.sp, lineHeight = 21.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (translateEnabled) "分析完成后将自动替换为中文。"
+                    else "已关闭翻译，完成后保留英文（设置里可改）。",
+                    color = Muted, fontSize = 12.sp
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(24.dp))
+    SecondaryButton(if (cancelling) "取消中…" else "取消", enabled = !cancelling, onClick = onCancel)
+}
+
+// ---------- 结果页（只显示调色结果图；对比只在详情分界线模式） ----------
+
+@Composable
+private fun ResultScreen(
+    resultBitmap: Bitmap?,
+    analysisEn: String,
+    analysisZh: String,
+    translateFailed: Boolean,
+    translateError: String = "",
+    translating: Boolean,
+    onRetryTranslate: () -> Unit,
+    timingsText: String,
+    translateEnabled: Boolean,
+    cropApplied: Boolean,
+    cropAreaRatio: Float?,
+    cropNote: String?,
+    onRerunNoCrop: () -> Unit,
+    onImageClick: () -> Unit,
+    onCopy: () -> Unit,
+    saving: Boolean,
+    onSave: () -> Unit,
+    onRepick: () -> Unit,
+    onHome: () -> Unit
+) {
+    TopBar("调色结果", onBack = onHome)
+    Spacer(Modifier.height(12.dp))
+    PhotoCard(
+        resultBitmap, failed = false, emptyText = "结果生成中…",
+        onClick = if (resultBitmap != null) onImageClick else null
+    )
+    if (resultBitmap != null) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "点击图片全屏查看，可分界线对比调色前后。",
+            color = Muted, fontSize = 13.sp
+        )
+    }
+    if (timingsText.isNotBlank()) {
+        Spacer(Modifier.height(4.dp))
+        Text("耗时：$timingsText", color = Muted, fontSize = 12.sp)
+    }
+    // 智能构图标注：保留比例 / 未导入 / 失败原因（开关关时不显示）
+    if (cropApplied && cropAreaRatio != null) {
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Chip("智能构图", Color(0xFFEFF6FF), Primary)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "已先构图再调色，保留画面 ${(cropAreaRatio * 100).toInt()}%",
+                color = Ink, fontSize = 13.sp
+            )
+        }
+        // 激进框兜底：保留面积 <20% 提示可不用裁重跑（不改持久化开关）
+        if (cropAreaRatio < 0.20f) {
+            Spacer(Modifier.height(10.dp))
+            CardBox(bg = AmberBg, borderColor = AmberLine) {
+                Column {
+                    Text(
+                        "这次构图裁得比较狠，只保留了原图 ${(cropAreaRatio * 100).toInt()}% 的画面。" +
+                            "如果觉得裁过头，可以不用裁剪重新调色。",
+                        color = AmberInk, fontSize = 14.sp, lineHeight = 21.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryButton("不用裁剪重新调色", onClick = onRerunNoCrop)
+                }
+            }
+        }
+    } else if (cropNote != null) {
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Chip("智能构图", AmberBg, AmberInk)
+            Spacer(Modifier.width(8.dp))
+            Text(cropNote, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+        }
+    }
+
+    Spacer(Modifier.height(16.dp))
+    CardBox {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("分析说明", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                if (translateEnabled) Chip("中文", Color(0xFFEFF6FF), Primary)
+                else Chip("英文", Color(0xFFF1F5F9), Muted)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onCopy) { Text("复制", color = Primary, fontSize = 14.sp) }
+            }
+            Spacer(Modifier.height(12.dp))
+            // 分析已完成：翻译开启时整段只显示中文（零英文），失败显示重试，
+            // 绝不展示半英半中乱译；关闭翻译才显示英文原文（用户主动选择）。
+            when {
+                analysisEn.isBlank() && analysisZh.isBlank() -> Text(
+                    "本次无文字分析。点图片可分界线对比调色前后。",
+                    color = Ink, fontSize = 15.sp, lineHeight = 23.sp
+                )
+                !translateEnabled -> SelectionContainer {
+                    Text(analysisEn, color = Ink, fontSize = 15.sp, lineHeight = 23.sp)
+                }
+                translating -> Text(
+                    "正在翻译成中文…", color = Muted, fontSize = 15.sp, lineHeight = 23.sp
+                )
+                translateFailed || analysisZh.isBlank() -> Column {
+                    Text(
+                        "翻译失败。调色结果不受影响，可重试翻译，" +
+                            "或到设置导入专用翻译模型后再试；" +
+                            "也可在设置里关闭翻译查看英文原文。" +
+                            if (translateError.isNotBlank()) "\n原因：" + translateError else "",
+                        color = AmberInk, fontSize = 14.sp, lineHeight = 21.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryButton("重试翻译", onClick = onRetryTranslate)
+                }
+                else -> SelectionContainer {
+                    Text(analysisZh, color = Ink, fontSize = 15.sp, lineHeight = 23.sp)
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(20.dp))
+    PrimaryButton(if (saving) "保存中…" else "保存副本", enabled = !saving, onClick = onSave)
+    Spacer(Modifier.height(6.dp))
+    Text("保存到 Pictures/懒虫调色，不覆盖原图。", color = Muted, fontSize = 13.sp)
+    Spacer(Modifier.height(12.dp))
+    SecondaryButton("重新选图", onClick = onRepick)
+}
+
+// ---------- 失败 ----------
+
+@Composable
+private fun FailedScreen(
+    message: String,
+    onRepick: () -> Unit,
+    onModels: () -> Unit,
+    onHome: () -> Unit
+) {
+    TopBar("调色失败", onBack = onHome)
+    Spacer(Modifier.height(16.dp))
+    CardBox(bg = AmberBg, borderColor = AmberLine) {
+        Column {
+            Text("这张照片没能完成调色", color = AmberInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            SelectionContainer {
+                Text(message, color = AmberInk, fontSize = 14.sp, lineHeight = 21.sp)
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    PrimaryButton("重新选图", onClick = onRepick)
+    Spacer(Modifier.height(12.dp))
+    SecondaryButton("设置（导入模型）", onClick = onModels)
+    Spacer(Modifier.height(8.dp))
+    TextButton(onClick = onHome, modifier = Modifier.fillMaxWidth()) {
+        Text("回首页", color = Primary, fontSize = 15.sp)
+    }
+}
+
+// ---------- 已保存 ----------
+
+@Composable
+private fun SavedScreen(onAgain: () -> Unit, onShare: () -> Unit, onHome: () -> Unit) {
+    Spacer(Modifier.height(48.dp))
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xFFF0FDF4)),
+            contentAlignment = Alignment.Center
+        ) { Text("✓", color = Green, fontSize = 36.sp, fontWeight = FontWeight.Bold) }
+        Spacer(Modifier.height(16.dp))
+        Text("已保存", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "调色结果副本已存入 Pictures/懒虫调色，原图未改动。",
+            color = Muted, fontSize = 14.sp, lineHeight = 21.sp
+        )
+    }
+    Spacer(Modifier.height(32.dp))
+    PrimaryButton("再选一张", onClick = onAgain)
+    Spacer(Modifier.height(12.dp))
+    SecondaryButton("分享", onClick = onShare)
+    Spacer(Modifier.height(8.dp))
+    TextButton(onClick = onHome, modifier = Modifier.fillMaxWidth()) {
+        Text("回首页", color = Primary, fontSize = 15.sp)
+    }
+}
+
+// ---------- 模型管理 ----------
+
+@Composable
+private fun ModelsScreen(
+    modelFiles: List<File>,
+    missing: List<Triple<String, String, Long>>,
+    modelsPath: String,
+    importing: Boolean,
+    onImportZip: () -> Unit,
+    onImportSingle: () -> Unit,
+    onDelete: (File) -> Unit,
+    onBack: () -> Unit
+) {
+    TopBar("模型管理", onBack = onBack)
+    Spacer(Modifier.height(12.dp))
+    CardBox {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("权重状态", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                if (missing.isEmpty()) Chip("全部就绪", Color(0xFFF0FDF4), Green)
+                else Chip("缺 ${missing.size} 个文件", AmberBg, AmberInk)
+            }
+            Spacer(Modifier.height(12.dp))
+            ModelStore.REQUIRED.forEach { (name, label, approx) ->
+                val present = missing.none { it.first == name }
+                val file = modelFiles.firstOrNull { it.name == name }
+                    ?: if (name == ModelStore.GGUF_Q8) {
+                        modelFiles.firstOrNull { it.name.endsWith(".gguf", true) }
+                    } else null
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (present) "✓" else "✗",
+                        color = if (present) Green else Red,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("$label · $name", color = Ink, fontSize = 13.sp, lineHeight = 18.sp)
+                        Text(
+                            if (file != null) ModelStore.formatSize(file.length())
+                            else "缺失（约 ${ModelStore.formatSize(approx)}）",
+                            color = Muted, fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("存放目录", color = Muted, fontSize = 12.sp)
+            SelectionContainer {
+                Text(modelsPath, color = Ink, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+        }
+    }
+
+    Spacer(Modifier.height(20.dp))
+    PrimaryButton(
+        if (importing) "导入中…（大文件请稍候）" else "导入权重包 zip（一键）",
+        enabled = !importing,
+        onClick = onImportZip
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "选择 lanchong-weights-q8.zip（约 807 MB），自动解压 5 个权重文件到上方目录。" +
+            "也可以把文件手动复制到该目录，或用下方按钮逐个导入。",
+        color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+    )
+    Spacer(Modifier.height(12.dp))
+    SecondaryButton("逐个导入单个文件", enabled = !importing, onClick = onImportSingle)
+
+    if (modelFiles.isNotEmpty()) {
+        Spacer(Modifier.height(20.dp))
+        Text("已导入文件", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            modelFiles.forEach { file ->
+                CardBox {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            SelectionContainer {
+                                Text(file.name, color = Ink, fontSize = 14.sp, lineHeight = 20.sp)
+                            }
+                            Text(ModelStore.formatSize(file.length()), color = Muted, fontSize = 13.sp)
+                        }
+                        TextButton(onClick = { onDelete(file) }) {
+                            Text("删除", color = Red, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
