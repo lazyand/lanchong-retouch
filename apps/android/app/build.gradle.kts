@@ -16,15 +16,10 @@ android {
         versionName = "2.2"
         ndk { abiFilters += "arm64-v8a" }
     }
-    signingConfigs {
-        getByName("debug") {
-            storeFile = file("/home/hatch/workspace/toolchain/fixed-debug.keystore")
-            storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android"
-        }
-    }
+    // 签名自备：默认使用 Android debug 签名即可构建安装；
+    // 正式发布请在此配置自己的 keystore（切勿把 keystore 提交到仓库）。
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("debug") }
-        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
+        release { isMinifyEnabled = false }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
