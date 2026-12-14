@@ -16,8 +16,22 @@ android {
         versionName = "2.2"
         ndk { abiFilters += "arm64-v8a" }
     }
-    // 签名自备：默认使用 Android debug 签名即可构建安装；
-    // 正式发布请在此配置自己的 keystore（切勿把 keystore 提交到仓库）。
+    // 签名策略：
+    // - 团队统一 debug 签名（keystore/lanchong-debug.jks），避免不同机器构建签名不一致
+    //   导致 INSTALL_FAILED_UPDATE_INCOMPATIBLE，只能卸载重装、丢失已导入的 1.8GB 权重。
+    // - keystore 文件本身不入库（见 .gitignore），首次克隆需按 docs/build-android.md 生成。
+    // - 正式发布请另行配置 release keystore（同样不入库）。
+    signingConfigs {
+        getByName("debug") {
+            val debugKeystore = rootProject.file("keystore/lanchong-debug.jks")
+            if (debugKeystore.exists()) {
+                storeFile = debugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
     buildTypes {
         release { isMinifyEnabled = false }
     }
@@ -40,7 +54,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // 16KB 页对齐要求 ORT >= 1.22.0（1.20.0 的 libonnxruntime4j_jni.so 为 4KB 对齐）
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     // RAW 显影：AndroidLibRaw 2.0.7（内含 LibRaw 0.21.2，LGPL-2.1，动态链接 .so；
     // 见仓库根目录 NOTICE）。minSdk 24，本工程 minSdk 26 满足。
     implementation("com.github.dburckh:AndroidLibRaw:2.0.7")

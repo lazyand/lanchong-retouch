@@ -115,6 +115,13 @@ fun LanChongApp() {
     var cropAreaRatio by remember { mutableStateOf<Float?>(null) }
     var cropNote by remember { mutableStateOf<String?>(null) }
     var jpegQuality by remember { mutableIntStateOf(SettingsStore.jpegQuality(context)) }
+    var lutPreviewSize by remember { mutableIntStateOf(SettingsStore.lutPreviewSize(context)) }
+    var lutExportSize by remember { mutableIntStateOf(SettingsStore.lutExportSize(context)) }
+    // 本次结果的调色 latent 与预览档：保存/分享按导出档重烘 LUT 用
+    var resultHeadLatent by remember { mutableStateOf<FloatArray?>(null) }
+    var resultPreviewLutSize by remember {
+        mutableIntStateOf(SettingsStore.DEFAULT_LUT_PREVIEW)
+    }
     var analysisEn by remember { mutableStateOf("") }
     var analysisZh by remember { mutableStateOf("") }
     var translateFailed by remember { mutableStateOf(false) }
@@ -196,6 +203,7 @@ fun LanChongApp() {
         resultBitmap = null
         sourceBitmap = null
         originalBitmap = null
+        resultHeadLatent = null
         cropApplied = false
         cropAreaRatio = null
         cropNote = null
@@ -241,7 +249,8 @@ fun LanChongApp() {
                     mask = if (mode == Modes.Mode.Param) {
                         Modes.paramMask(paramValues)
                     } else null,
-                    cropEnabled = cropEnabled
+                    cropEnabled = cropEnabled,
+                    previewLutSize = SettingsStore.lutPreviewSize(context)
                 )
                 // 翻译第二遍（设置开启时）：阶段提示「正在翻译成中文…」，
                 // 失败不挡结果图，结果页显示翻译失败+重试，绝不展示乱译。
@@ -272,6 +281,8 @@ fun LanChongApp() {
                     resultBitmap = result.bitmap
                     sourceBitmap = result.sourceBitmap
                     originalBitmap = result.originalBitmap
+                    resultHeadLatent = result.headLatent
+                    resultPreviewLutSize = result.previewLutSize
                     cropApplied = result.cropBox != null && result.cropNote == null
                     cropAreaRatio = result.cropAreaRatio
                     cropNote = result.cropNote
@@ -315,6 +326,25 @@ fun LanChongApp() {
             pendingStart?.let { (u, f) -> pendingStart = null; startRetouchInternal(u, f) }
         }
     }
+    /**
+     * 导出图：导出档与预览档不同且 latent 在手时，按导出档重新烘焙套图；
+     * 相同档位或无 latent 直接用预览图。返回 (图, 是否为新烘焙图)，
+     * 新图用完须 recycle，预览图不可 recycle。重烘失败抛异常由调用方回退。
+     */
+    suspend fun renderExportBitmap(): Pair<Bitmap, Boolean> {
+        val previewBmp = resultBitmap ?: throw IllegalStateException("暂无结果图")
+        val exportSize = SettingsStore.lutExportSize(context)
+        val latent = resultHeadLatent
+        val src = sourceBitmap
+        if (exportSize == resultPreviewLutSize || latent == null || src == null) {
+            return previewBmp to false
+        }
+        val bmp = withContext(Dispatchers.Default) {
+            RetouchPipeline.renderExport(context, src, latent, exportSize)
+        }
+        return bmp to true
+    }
+
     fun retryTranslate() {
         if (translating || analysisEn.isBlank()) return
         translating = true
@@ -490,14 +520,29 @@ fun LanChongApp() {
                 sharing = sharing,
                 onBack = { screen = Screen.Result },
                 onShare = {
-                    val bmp = resultBitmap
-                    if (bmp != null && !sharing) {
+                    if (resultBitmap != null && !sharing) {
                         sharing = true
                         scope.launch {
-                            val intent = withContext(Dispatchers.IO) {
-                                ImageStore.shareBitmapIntent(context, bmp, jpegQuality)
+                            // 分享按导出档重烘（失败回退预览图并提示）
+                            var exportBmp: Bitmap? = null
+                            var rebaked = false
+                            var exportFailed = false
+                            try {
+                                val (bmp, isNew) = renderExportBitmap()
+                                exportBmp = bmp; rebaked = isNew
+                            } catch (e: Exception) {
+                                exportBmp = resultBitmap; exportFailed = true
                             }
+                            val intent = exportBmp?.let { bmp ->
+                                withContext(Dispatchers.IO) {
+                                    ImageStore.shareBitmapIntent(context, bmp, jpegQuality)
+                                }
+                            }
+                            if (rebaked) exportBmp?.recycle()
                             sharing = false
+                            if (exportFailed && intent != null) {
+                                toast = "导出档渲染失败，已按预览精度分享"
+                            }
                             if (intent != null) {
                                 runCatching {
                                     context.startActivity(
@@ -592,17 +637,32 @@ fun LanChongApp() {
                     },
                     saving = saving,
                     onSave = {
-                        val bmp = resultBitmap
-                        if (bmp != null && !saving) {
+                        if (resultBitmap != null && !saving) {
                             saving = true
                             scope.launch {
-                                val out = withContext(Dispatchers.IO) {
-                                    ImageStore.saveBitmap(context, bmp, jpegQuality)
+                                // 保存按导出档重新烘焙 LUT 套图（失败回退预览图并提示）
+                                var exportBmp: Bitmap? = null
+                                var rebaked = false
+                                var exportFailed = false
+                                try {
+                                    val (bmp, isNew) = renderExportBitmap()
+                                    exportBmp = bmp; rebaked = isNew
+                                } catch (e: Exception) {
+                                    exportBmp = resultBitmap; exportFailed = true
                                 }
+                                val out = exportBmp?.let { bmp ->
+                                    withContext(Dispatchers.IO) {
+                                        ImageStore.saveBitmap(context, bmp, jpegQuality)
+                                    }
+                                }
+                                if (rebaked) exportBmp?.recycle()
                                 saving = false
                                 if (out != null) {
                                     savedUri = out
                                     screen = Screen.Saved
+                                    if (exportFailed) {
+                                        toast = "导出档渲染失败，已按预览精度保存"
+                                    }
                                 } else {
                                     toast = "保存失败，请重试"
                                 }
@@ -728,6 +788,16 @@ fun LanChongApp() {
                             modelsVersion++
                             toast = "已删除专用翻译模型，改用调色大脑翻译（慢）"
                         }
+                    },
+                    lutPreviewSize = lutPreviewSize,
+                    onLutPreviewChange = { value ->
+                        lutPreviewSize = value
+                        SettingsStore.setLutPreviewSize(context, value)
+                    },
+                    lutExportSize = lutExportSize,
+                    onLutExportChange = { value ->
+                        lutExportSize = value
+                        SettingsStore.setLutExportSize(context, value)
                     },
                     jpegQuality = jpegQuality,
                     onQualityChange = { value ->
