@@ -13,8 +13,13 @@ make -C build-native -j2 lanchong_jni
 mkdir -p app/src/main/jniLibs/arm64-v8a
 cp build-native/liblanchong_jni.so app/src/main/jniLibs/arm64-v8a/
 # libc++_shared 取 NDK27 版（libMNN.so 与 liblanchong_jni.so 共用，ABI 向后兼容）
-cp $NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so \
+case "$(uname -s)" in
+  Darwin) HOST_TAG=darwin-x86_64 ;;
+  Linux)  HOST_TAG=linux-x86_64 ;;
+  *) echo "不支持的宿主系统: $(uname -s)"; exit 1 ;;
+esac
+cp $NDK/toolchains/llvm/prebuilt/$HOST_TAG/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so \
    app/src/main/jniLibs/arm64-v8a/
-$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-unneeded \
+$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-strip --strip-unneeded \
   app/src/main/jniLibs/arm64-v8a/liblanchong_jni.so
 ls -lh app/src/main/jniLibs/arm64-v8a/
