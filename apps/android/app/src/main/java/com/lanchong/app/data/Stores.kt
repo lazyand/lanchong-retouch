@@ -21,8 +21,33 @@ import java.util.Locale
 /** 图片加载（降采样 + EXIF 方向校正）与保存副本（MediaStore，不覆盖原图）。 */
 object ImageStore {
 
-    /** 解码预览图：最长边不超过 maxDim，自然比例不拉伸。失败返回 null。 */
+    /**
+     * 最近一次 loadPreview 的来源标注（界面小字 + 日志用）：
+     * RAW 显影成功 / RAW 回退内嵌预览时非空，非 RAW 为 null。
+     * 原型阶段为单值状态，预览与调色先后调用以最后一次为准。
+     */
+    @Volatile
+    var lastLoadNote: String? = null
+        private set
+
+    /**
+     * 解码预览图：最长边不超过 maxDim，自然比例不拉伸。失败返回 null。
+     * RAW（按文件头魔数判定，见 RawDeveloper）先走 LibRaw 显影，
+     * 显影失败回退下方 BitmapFactory 内嵌预览原路径并标注；
+     * 非 RAW 路径与此前完全一致。
+     */
     fun loadPreview(context: Context, uri: Uri, maxDim: Int = 1600): Bitmap? {
+        if (RawDeveloper.isRaw(context, uri)) {
+            val developed = RawDeveloper.develop(context, uri, maxDim)
+            if (developed != null) {
+                lastLoadNote = "RAW 显影（LibRaw 半尺寸）"
+                return developed
+            }
+            lastLoadNote = "RAW 显影失败，基于内嵌预览图"
+            // 落入下方原路径：BitmapFactory 对 RAW 自动提取内嵌 JPEG 预览
+        } else {
+            lastLoadNote = null
+        }
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }

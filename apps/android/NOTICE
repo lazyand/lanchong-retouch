@@ -1,0 +1,17 @@
+懒虫调色 第三方组件说明（NOTICE）
+================================
+
+RAW 显影：LibRaw / AndroidLibRaw
+--------------------------------
+本应用通过 AndroidLibRaw 2.0.7（https://github.com/dburckh/AndroidLibRaw，
+经 JitPack 分发：com.github.dburckh:AndroidLibRaw:2.0.7）动态链接
+LibRaw 0.21.2（https://www.libraw.org/）进行相机 RAW 文件显影。
+
+- LibRaw 采用双许可：LGPL-2.1 或 CDDL-1.0，使用者可任选其一；
+  AndroidLibRaw 仓库本身以 LGPL-2.1 发布。本应用按 LGPL-2.1 使用。
+- 链接方式为动态链接：LibRaw 以独立共享库 libraw.so（及 JNI 胶水
+  libandroidraw.so）形式随 APK 分发，未静态链入应用代码，用户可按
+  LGPL-2.1 第 6 条以修改版替换该共享库。
+- LibRaw / AndroidLibRaw 源码可从上述上游仓库获取；本应用未修改
+  LibRaw 源码，仅通过其公开 API 调用。
+- LGPL-2.1 全文：https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html

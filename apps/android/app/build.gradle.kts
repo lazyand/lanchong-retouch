@@ -16,10 +16,15 @@ android {
         versionName = "2.2"
         ndk { abiFilters += "arm64-v8a" }
     }
-    // 签名自备：默认使用 Android debug 签名即可构建安装；
-    // 正式发布请在此配置自己的 keystore（切勿把 keystore 提交到仓库）。
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("/home/hatch/workspace/toolchain/fixed-debug.keystore")
+            storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android"
+        }
+    }
     buildTypes {
-        release { isMinifyEnabled = false }
+        debug { signingConfig = signingConfigs.getByName("debug") }
+        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -41,4 +46,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // RAW 显影：AndroidLibRaw 2.0.7（内含 LibRaw 0.21.2，LGPL-2.1，动态链接 .so；
+    // 见仓库根目录 NOTICE）。minSdk 24，本工程 minSdk 26 满足。
+    implementation("com.github.dburckh:AndroidLibRaw:2.0.7")
 }
