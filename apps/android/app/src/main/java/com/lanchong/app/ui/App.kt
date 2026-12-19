@@ -7,12 +7,28 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.alpha
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,8 +40,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,10 +63,17 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -56,8 +81,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeChild
 import com.lanchong.app.data.ImageStore
 import com.lanchong.app.data.ModelStore
 import com.lanchong.app.data.SettingsStore
@@ -74,19 +103,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-// 浅色清爽视觉：主蓝只用于可操作/选中态
-internal val Bg = Color(0xFFF8FAFC)
-internal val Primary = Color(0xFF2563EB)
-internal val Ink = Color(0xFF0F172A)
-internal val Muted = Color(0xFF64748B)
-internal val Line = Color(0xFFE2E8F0)
-internal val AmberBg = Color(0xFFFFF7ED)
-internal val AmberInk = Color(0xFF9A3412)
-internal val AmberLine = Color(0xFFFDBA74)
-internal val Green = Color(0xFF16A34A)
-internal val Red = Color(0xFFDC2626)
+// 颜色令牌见 Theme.kt（浅色/深色/跟随系统）
 
 private enum class Screen { Home, Analyzing, Result, Detail, Saved, Models, Settings, Failed }
+
+// 外层图层：Main 内各页与沉浸/详情之间统一 Push/Pop 滑动+视差+淡入
+private enum class Layer { Main, Immersive, Detail }
 
 @Composable
 fun LanChongApp() {
@@ -106,10 +128,16 @@ fun LanChongApp() {
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var sharing by remember { mutableStateOf(false) }
     var modelsReturn by remember { mutableStateOf(Screen.Home) }
+    // 沉浸看图覆盖层：null=关闭，0=原图预览（选图后/调色中），1=调色结果。
+    // 与 screen 解耦：调色中打开不中断任务，完成后底层切 Result、图自动换结果。
+    var immersiveKind by remember { mutableStateOf<Int?>(null) }
+    // 主滚动状态上提：进出沉浸/详情图层时不重置滚动位置
+    val mainScrollState = rememberScrollState()
     // 设置（持久化，真实生效）
     var promptText by remember { mutableStateOf(SettingsStore.prompt(context)) }
     var translateEnabled by remember { mutableStateOf(SettingsStore.translate(context)) }
     var smartCrop by remember { mutableStateOf(SettingsStore.smartCrop(context)) }
+    var appTheme by remember { mutableStateOf(AppTheme.fromKey(SettingsStore.theme(context))) }
     // 本次结果的智能构图状态（结果页标注/警告/详情左图标签用）
     var cropApplied by remember { mutableStateOf(false) }
     var cropAreaRatio by remember { mutableStateOf<Float?>(null) }
@@ -506,7 +534,8 @@ fun LanChongApp() {
         }
     }
 
-    BackHandler(enabled = screen != Screen.Home && screen != Screen.Analyzing) {
+    BackHandler(enabled = immersiveKind != null) { immersiveKind = null }
+    BackHandler(enabled = immersiveKind == null && screen != Screen.Home && screen != Screen.Analyzing) {
         screen = when (screen) {
             Screen.Detail -> Screen.Result
             Screen.Models -> modelsReturn
@@ -514,13 +543,79 @@ fun LanChongApp() {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Bg)) {
-        if (screen == Screen.Detail && resultBitmap != null) {
+    // 主题防锁死：首帧稳定渲染后清除启动守卫标记（见 SettingsStore）
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(800)
+        com.lanchong.app.data.SettingsStore.markLaunchOk(context)
+    }
+    val palette = paletteFor(appTheme)
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? android.app.Activity)?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            val darkIcons = immersiveKind == null && palette.darkStatusIcons
+            controller.isAppearanceLightStatusBars = darkIcons
+            controller.isAppearanceLightNavigationBars = darkIcons
+        }
+    }
+    val bgColor by animateColorAsState(palette.bg,
+        androidx.compose.animation.core.tween(400), label = "themeBg")
+    CompositionLocalProvider(LocalPalette provides palette) {
+    Box(Modifier.fillMaxSize().background(bgColor)) {
+        val layer = when {
+            immersiveKind != null -> Layer.Immersive
+            screen == Screen.Detail && resultBitmap != null -> Layer.Detail
+            else -> Layer.Main
+        }
+        AnimatedContent(
+            targetState = layer,
+            transitionSpec = {
+                // Push/Pop 滑动+视差+淡入，与 Main 内各页一致
+                val order = listOf(Layer.Main, Layer.Immersive, Layer.Detail)
+                val forward = order.indexOf(targetState) >= order.indexOf(initialState)
+                if (forward) {
+                    (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeIn()) togetherWith
+                        (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeOut())
+                } else {
+                    (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeIn()) togetherWith
+                        (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeOut())
+                }
+            },
+            label = "layerTransition"
+        ) { currentLayer ->
+        when (currentLayer) {
+        Layer.Immersive -> {
+            val showResult = immersiveKind == 1 ||
+                (screen == Screen.Result && resultBitmap != null)
+            val bmp = if (showResult) resultBitmap else preview
+            if (bmp != null) {
+                ImmersiveScreen(
+                    bitmap = bmp,
+                    title = when {
+                        showResult -> "调色结果"
+                        screen == Screen.Analyzing -> "调色进行中"
+                        else -> "原图预览"
+                    },
+                    subtitle = when {
+                        showResult -> "调色完成，放大欣赏细节"
+                        screen == Screen.Analyzing -> "正在调色中，返回后可继续等待或取消"
+                        else -> "选图预览，确认无误后开始调色"
+                    },
+                    canCompare = resultBitmap != null,
+                    onCompare = { immersiveKind = null; screen = Screen.Detail },
+                    onBack = { immersiveKind = null }
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(Color.Black))
+            }
+        }
+        Layer.Detail -> {
             DetailScreen(
                 resultBitmap = resultBitmap!!,
                 sourceBitmap = sourceBitmap,
                 originalBitmap = originalBitmap,
-                sourceLabel = if (cropApplied) "构图后" else "原图",
+                sourceLabel = "调色前",
                 sharing = sharing,
                 onBack = { screen = Screen.Result },
                 onShare = {
@@ -560,14 +655,35 @@ fun LanChongApp() {
                     }
                 }
             )
-        } else Column(
+        }
+        Layer.Main -> Column(
             Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(mainScrollState)
                 .padding(horizontal = 20.dp, vertical = 16.dp)
+                // 横屏限宽居中，避免卡片被拉满全宽
+                .widthIn(max = 720.dp)
+                .align(Alignment.TopCenter)
         ) {
-            when (screen) {
+            AnimatedContent(
+                targetState = screen,
+                transitionSpec = {
+                    val order = listOf(Screen.Home, Screen.Analyzing, Screen.Result,
+                        Screen.Saved, Screen.Failed, Screen.Models, Screen.Settings)
+                    val forward = order.indexOf(targetState) >= order.indexOf(initialState)
+                    if (forward) {
+                        (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeIn()) togetherWith
+                            (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeOut())
+                    } else {
+                        (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeIn()) togetherWith
+                            (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeOut())
+                    }
+                },
+                label = "screenTransition"
+            ) { currentScreen ->
+            Column {
+            when (currentScreen) {
                 Screen.Home -> HomeScreen(
                     missing = missing,
                     hasPhoto = pickedUri != null,
@@ -596,6 +712,7 @@ fun LanChongApp() {
                     onToggleMixer = { mixerExpanded = !mixerExpanded },
                     onParamReset = { paramValues = emptyMap() },
                     onPickPhoto = { launchPicker() },
+                    onPhotoClick = { immersiveKind = 0 },
                     onStart = { startFromHome() },
                     onSettings = { screen = Screen.Settings }
                 )
@@ -607,6 +724,7 @@ fun LanChongApp() {
                     streamText = streamText,
                     translateEnabled = translateEnabled,
                     cancelling = cancelling,
+                    onImageClick = { immersiveKind = 0 },
                     onCancel = {
                         cancelling = true
                         cancelFlag.set(true)
@@ -629,7 +747,7 @@ fun LanChongApp() {
                     onRerunNoCrop = {
                         pickedUri?.let { startRetouch(it, forceNoCrop = true) }
                     },
-                    onImageClick = { screen = Screen.Detail },
+                    onImageClick = { immersiveKind = 1 },
                     onCopy = {
                         val text = if (translateEnabled) analysisZh else analysisEn
                         if (text.isNotBlank()) {
@@ -724,6 +842,11 @@ fun LanChongApp() {
                     onBack = { screen = modelsReturn }
                 )
                 Screen.Settings -> SettingsScreen(
+                    appTheme = appTheme,
+                    onThemeChange = { value ->
+                        appTheme = value
+                        SettingsStore.setTheme(context, value.key)
+                    },
                     missing = missing,
                     modelFiles = modelFiles,
                     importing = importing,
@@ -736,6 +859,23 @@ fun LanChongApp() {
                         importFile.launch(arrayOf("*/*"))
                     },
                     onManageModels = { modelsReturn = Screen.Settings; screen = Screen.Models },
+                    onDeleteRetouchModel = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                ModelStore.REQUIRED.forEach { (name, _, _) ->
+                                    runCatching {
+                                        java.io.File(ModelStore.modelsDir(context), name).delete()
+                                    }
+                                }
+                            }
+                            modelsVersion++
+                            toast = "已删除调色包，重新下载或导入后可继续调色"
+                        }
+                    },
+                    onModelDownloaded = { pack ->
+                        modelsVersion++
+                        toast = "${pack.title}下载完成，已就绪"
+                    },
                     smartCropEnabled = smartCrop,
                     onSmartCropChange = { value ->
                         smartCrop = value
@@ -814,7 +954,11 @@ fun LanChongApp() {
                 )
                 Screen.Detail -> Unit // 全屏详情在上方单独渲染
             }
+            }
+            }
             Spacer(Modifier.height(24.dp))
+        }
+        }
         }
 
         toast?.let { msg ->
@@ -823,13 +967,14 @@ fun LanChongApp() {
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(20.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Ink)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (LocalPalette.current.darkStatusIcons) Ink else SegIndicator)
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text(msg, color = Color.White, fontSize = 14.sp)
             }
         }
+    }
     }
 }
 
@@ -838,17 +983,18 @@ fun LanChongApp() {
 @Composable
 internal fun CardBox(
     modifier: Modifier = Modifier,
-    bg: Color = Color.White,
+    bg: Color? = null,
     borderColor: Color = Line,
     content: @Composable () -> Unit
 ) {
+    val palette = LocalPalette.current
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(24.dp))
-            .padding(16.dp)
+            .shadow(2.dp, RoundedCornerShape(28.dp), clip = false)
+            .clip(RoundedCornerShape(28.dp))
+            .background(bg ?: palette.card)
+            .padding(18.dp)
     ) { content() }
 }
 
@@ -863,24 +1009,36 @@ internal fun Chip(text: String, bg: Color, ink: Color) {
 }
 
 @Composable
+private fun rememberPressScale(interaction: MutableInteractionSource): Float {
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 600f),
+        label = "pressScale"
+    )
+    return scale
+}
+
+@Composable
 internal fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Button(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
-        shape = RoundedCornerShape(16.dp),
+        onClick = onClick, enabled = enabled, interactionSource = interaction,
+        modifier = Modifier.fillMaxWidth().height(54.dp).scale(rememberPressScale(interaction)),
+        shape = RoundedCornerShape(999.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Primary)
-    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.Medium) }
+    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
 }
 
 @Composable
 internal fun SecondaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
-        shape = RoundedCornerShape(16.dp)
-    ) { Text(text, color = Ink, fontSize = 16.sp) }
+    val interaction = remember { MutableInteractionSource() }
+    Button(
+        onClick = onClick, enabled = enabled, interactionSource = interaction,
+        modifier = Modifier.fillMaxWidth().height(54.dp).scale(rememberPressScale(interaction)),
+        shape = RoundedCornerShape(999.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = CardColor, contentColor = Ink)
+    ) { Text(text, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium) }
 }
 
 @Composable
@@ -892,19 +1050,33 @@ private fun PhotoCard(
 ) {
     CardBox {
         when {
-            bitmap != null -> Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = "照片",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(bitmap.width.toFloat() / bitmap.height.toFloat())
-                    .clip(RoundedCornerShape(16.dp))
-                    .then(
-                        if (onClick != null) Modifier.clickable { onClick() }
-                        else Modifier
-                    ),
-                contentScale = ContentScale.Fit
-            )
+            bitmap != null -> Box {
+                val hazeState = remember { HazeState() }
+                Box(Modifier.haze(state = hazeState)) {
+                androidx.compose.animation.Crossfade(
+                    targetState = bitmap,
+                    animationSpec = androidx.compose.animation.core.tween(350),
+                    label = "photoCrossfade"
+                ) { bmp ->
+                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "照片",
+                        modifier = Modifier.fillMaxWidth()
+                            .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
+                            .clip(RoundedCornerShape(20.dp))
+                            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+                        contentScale = ContentScale.Fit)
+                }
+                }
+                Box(Modifier.align(Alignment.BottomStart).padding(10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .hazeChild(state = hazeState) {
+                        backgroundColor = Color.White.copy(alpha = 0.35f)
+                        blurRadius = 16.dp
+                    }
+                    .padding(horizontal = 11.dp, vertical = 5.dp)) {
+                    Text("${bitmap.width}×${bitmap.height}", color = Ink,
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
             failed -> Box(
                 Modifier.fillMaxWidth().height(220.dp),
                 contentAlignment = Alignment.Center
@@ -948,7 +1120,7 @@ private fun ModeCard(
     Box(
         modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(Color.White)
+            .background(CardColor)
             .border(
                 if (selected) 2.dp else 1.dp,
                 if (selected) Primary else Line,
@@ -966,13 +1138,51 @@ private fun ModeCard(
                 )
                 if (m == Modes.Mode.Auto) {
                     Spacer(Modifier.width(6.dp))
-                    Chip("主流程", Color(0xFFEFF6FF), Primary)
+                    Chip("主流程", ChipBg, Primary)
                 }
             }
             Spacer(Modifier.height(4.dp))
             Text(m.desc, color = Muted, fontSize = 13.sp)
         }
     }
+}
+
+/** HyperOS 胶囊分段控件：白色指示器弹簧滑动（Folme 阻尼约 0.8 轻微过冲）。 */
+@Composable
+private fun ModeSegmented(mode: Modes.Mode, onModeSelect: (Modes.Mode) -> Unit) {
+    val modes = listOf(Modes.Mode.Auto, Modes.Mode.Style, Modes.Mode.Param)
+    val index = modes.indexOf(mode).coerceAtLeast(0)
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+        .background(SegBg).padding(4.dp)) {
+        val fraction by animateFloatAsState(
+            targetValue = index.toFloat(),
+            animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f),
+            label = "segmentedPill")
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val segWidth = maxWidth / 3
+            Box(Modifier.offset { IntOffset((segWidth * fraction).roundToPx(), 0) }
+                .width(segWidth).height(42.dp)
+                .shadow(2.dp, RoundedCornerShape(999.dp), clip = false)
+                .clip(RoundedCornerShape(999.dp)).background(SegIndicator))
+            Row(Modifier.fillMaxWidth()) {
+                modes.forEach { m ->
+                    val selected = m == mode
+                    val ink by animateColorAsState(if (selected) Ink else Muted,
+                        animationSpec = spring(dampingRatio = 0.9f, stiffness = 500f),
+                        label = "segmentedInk")
+                    Box(Modifier.weight(1f).height(42.dp).clip(RoundedCornerShape(999.dp))
+                        // 按下瞬间切换（HyperOS 跟手感），不等松手
+                        .pointerInput(m) { detectTapGestures(onPress = { onModeSelect(m) }) },
+                        contentAlignment = Alignment.Center) {
+                        Text(m.label, color = ink, fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(mode.desc, color = Muted, fontSize = 13.sp)
 }
 
 @Composable
@@ -995,6 +1205,7 @@ private fun HomeScreen(
     onToggleMixer: () -> Unit,
     onParamReset: () -> Unit,
     onPickPhoto: () -> Unit,
+    onPhotoClick: () -> Unit,
     onStart: () -> Unit,
     onSettings: () -> Unit
 ) {
@@ -1010,32 +1221,40 @@ private fun HomeScreen(
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color.White)
-            .border(1.dp, if (hasPhoto) Line else Primary, RoundedCornerShape(24.dp))
+            .shadow(2.dp, RoundedCornerShape(28.dp), clip = false)
+            .clip(RoundedCornerShape(28.dp))
+            .background(CardColor)
             .clickable { onPickPhoto() }
             .padding(12.dp),
         contentAlignment = Alignment.Center
     ) {
         when {
             preview != null -> Box(contentAlignment = Alignment.TopEnd) {
+                val hazeState = remember { HazeState() }
+                Box(Modifier.haze(state = hazeState)) {
                 Image(
                     bitmap = preview.asImageBitmap(),
                     contentDescription = "已选照片",
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 360.dp)
-                        .clip(RoundedCornerShape(16.dp)),
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onPhotoClick() },
                     contentScale = ContentScale.Fit
                 )
+                }
                 Box(
                     Modifier
                         .padding(8.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable { onPickPhoto() }
+                        .hazeChild(state = hazeState) {
+                            backgroundColor = Color.White.copy(alpha = 0.35f)
+                            blurRadius = 16.dp
+                        }
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text("更换照片", color = Color.White, fontSize = 12.sp)
+                    Text("更换照片", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             hasPhoto && previewFailed -> Column(
@@ -1085,33 +1304,30 @@ private fun HomeScreen(
     Spacer(Modifier.height(18.dp))
     Text("调色模式", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(10.dp))
-    // 三卡布局：自动（主流程）整行，风格/参数并排，不留空位
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ModeCard(Modes.Mode.Auto, mode == Modes.Mode.Auto, Modifier.fillMaxWidth()) {
-            onModeSelect(Modes.Mode.Auto)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ModeCard(Modes.Mode.Style, mode == Modes.Mode.Style, Modifier.weight(1f)) {
-                onModeSelect(Modes.Mode.Style)
-            }
-            ModeCard(Modes.Mode.Param, mode == Modes.Mode.Param, Modifier.weight(1f)) {
-                onModeSelect(Modes.Mode.Param)
-            }
-        }
-    }
+    ModeSegmented(mode, onModeSelect)
 
-    when (mode) {
-        Modes.Mode.Style -> {
-            Spacer(Modifier.height(16.dp))
+    // 面板常驻组合（不随切换销毁重建）：首次组合成本只付一次，
+    // 切换只做高度+透明度动画，避免与指示器弹簧同帧抢主线程造成卡顿。
+    val styleAlpha by animateFloatAsState(
+        if (mode == Modes.Mode.Style) 1f else 0f,
+        spring(dampingRatio = 0.9f, stiffness = 500f), label = "styleAlpha")
+    val paramAlpha by animateFloatAsState(
+        if (mode == Modes.Mode.Param) 1f else 0f,
+        spring(dampingRatio = 0.9f, stiffness = 500f), label = "paramAlpha")
+    Column(Modifier.animateContentSize(spring(dampingRatio = 0.9f, stiffness = 380f))) {
+        // 两面板始终组合、只改高度与透明度：切换零重建成本
+        Box(Modifier.alpha(styleAlpha)
+            .then(if (mode == Modes.Mode.Style) Modifier.padding(top = 16.dp)
+                  else Modifier.height(0.dp))) {
             StylePanel(styleTagZh, onStyleTag, styleCustom, onStyleCustom)
         }
-        Modes.Mode.Param -> {
-            Spacer(Modifier.height(16.dp))
+        Box(Modifier.alpha(paramAlpha)
+            .then(if (mode == Modes.Mode.Param) Modifier.padding(top = 16.dp)
+                  else Modifier.height(0.dp))) {
             ParamPanel(
                 paramValues, onParamChange, mixerExpanded, onToggleMixer, onParamReset
             )
         }
-        Modes.Mode.Auto -> Unit
     }
 
     Spacer(Modifier.height(20.dp))
@@ -1146,11 +1362,15 @@ private fun AnalyzingScreen(
     streamText: String,
     translateEnabled: Boolean,
     cancelling: Boolean,
+    onImageClick: () -> Unit,
     onCancel: () -> Unit
 ) {
     TopBar("正在调色")
     Spacer(Modifier.height(12.dp))
-    PhotoCard(preview, previewFailed, "读取照片中…")
+    PhotoCard(
+        preview, previewFailed, "读取照片中…",
+        onClick = if (preview != null) onImageClick else null
+    )
     Spacer(Modifier.height(20.dp))
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         CircularProgressIndicator(color = Primary, modifier = Modifier.size(40.dp))
@@ -1169,7 +1389,7 @@ private fun AnalyzingScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("分析说明", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(8.dp))
-                    Chip("英文生成中", Color(0xFFEFF6FF), Primary)
+                    Chip("英文生成中", ChipBg, Primary)
                 }
                 Spacer(Modifier.height(10.dp))
                 val cleaned = remember(streamText) { RetouchPipeline.cleanAnalysis(streamText) }
@@ -1227,7 +1447,7 @@ private fun ResultScreen(
     if (resultBitmap != null) {
         Spacer(Modifier.height(8.dp))
         Text(
-            "点击图片全屏查看，可分界线对比调色前后。",
+            "点击图片沉浸查看放大欣赏，沉浸页底部可分界线对比调色前后。",
             color = Muted, fontSize = 13.sp
         )
     }
@@ -1239,7 +1459,7 @@ private fun ResultScreen(
     if (cropApplied && cropAreaRatio != null) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Chip("智能构图", Color(0xFFEFF6FF), Primary)
+            Chip("智能构图", ChipBg, Primary)
             Spacer(Modifier.width(8.dp))
             Text(
                 "已先构图再调色，保留画面 ${(cropAreaRatio * 100).toInt()}%",
@@ -1276,8 +1496,8 @@ private fun ResultScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("分析说明", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(8.dp))
-                if (translateEnabled) Chip("中文", Color(0xFFEFF6FF), Primary)
-                else Chip("英文", Color(0xFFF1F5F9), Muted)
+                if (translateEnabled) Chip("中文", ChipBg, Primary)
+                else Chip("英文", SegBg, Muted)
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onCopy) { Text("复制", color = Primary, fontSize = 14.sp) }
             }
@@ -1361,7 +1581,7 @@ private fun SavedScreen(onAgain: () -> Unit, onShare: () -> Unit, onHome: () -> 
             Modifier
                 .size(72.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color(0xFFF0FDF4)),
+                .background(ChipGreenBg),
             contentAlignment = Alignment.Center
         ) { Text("✓", color = Green, fontSize = 36.sp, fontWeight = FontWeight.Bold) }
         Spacer(Modifier.height(16.dp))
@@ -1402,7 +1622,7 @@ private fun ModelsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("权重状态", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(8.dp))
-                if (missing.isEmpty()) Chip("全部就绪", Color(0xFFF0FDF4), Green)
+                if (missing.isEmpty()) Chip("全部就绪", ChipGreenBg, Green)
                 else Chip("缺 ${missing.size} 个文件", AmberBg, AmberInk)
             }
             Spacer(Modifier.height(12.dp))

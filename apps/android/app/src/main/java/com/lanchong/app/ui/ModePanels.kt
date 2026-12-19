@@ -49,7 +49,7 @@ internal fun StylePanel(
                             Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) Primary else Color(0xFFF1F5F9))
+                                .background(if (selected) Primary else SegBg)
                                 .clickable { onTagSelect(zh) }
                                 .padding(horizontal = 8.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center
@@ -73,7 +73,7 @@ internal fun StylePanel(
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("自定义风格，如：清新日系、暖调夕阳…", fontSize = 14.sp) },
                 minLines = 2,
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(20.dp)
             )
             if (customText.isNotBlank() && Modes.containsChinese(customText)) {
                 Spacer(Modifier.height(8.dp))

@@ -14,17 +14,25 @@ import com.lanchong.app.ui.LanChongApp
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 主题防锁死：上次启动未确认（疑似主题渲染崩溃）则先回退浅色再渲染；
+        // 再挂未捕获异常兜底，任何崩溃都先把主题重置浅色，下次必能进。
+        com.lanchong.app.data.SettingsStore.beginLaunchGuard(this)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            com.lanchong.app.data.SettingsStore.resetThemeOnCrash(applicationContext)
+            prevHandler?.uncaughtException(thread, error)
+        }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
-                    primary = Color(0xFF2563EB),
-                    background = Color(0xFFF8FAFC),
+                    primary = Color(0xFF3482FF),
+                    background = Color(0xFFF2F2F5),
                     surface = Color.White
                 )
             ) {
-                Surface(Modifier.fillMaxSize(), color = Color(0xFFF8FAFC)) {
+                Surface(Modifier.fillMaxSize(), color = Color(0xFFF2F2F5)) {
                     LanChongApp()
                 }
             }

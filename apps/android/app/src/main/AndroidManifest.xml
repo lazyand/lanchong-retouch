@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 纯离线：无 INTERNET 权限；选图走系统 Photo Picker，保存走 MediaStore，均无需申请权限 -->
+    <!-- v2.3.4：INTERNET 仅用于用户在设置里主动下载模型权重包（GitHub Release）。
+         照片与调色全程本地处理，不上传任何数据。选图走系统 Photo Picker，保存走 MediaStore。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- v2.1：调色+翻译全程前台服务，切后台不被冻结停滞。
          不申请 POST_NOTIFICATIONS：无通知权限时通知不显示、服务照跑，
          用户可在系统设置里可选开启（设置页已注明）。 -->
@@ -23,7 +25,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="portrait">
+            android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

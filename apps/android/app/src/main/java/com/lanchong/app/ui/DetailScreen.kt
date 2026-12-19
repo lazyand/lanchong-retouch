@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,14 +54,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-private val DetailPrimary = Color(0xFF2563EB)
 
 /**
- * 全屏详情（iOS 相册风格）：黑底、图片居中完整等比、顶部返回/分享、底部工具条。
+ * 全屏详情（HyperOS 浅色风格）：浅灰底、图片居中完整等比、顶部返回/分享、底部工具条。
  * - 分界线模式：竖直分界线可左右拖动，线左未调色图、线右调色图；拖动只移线不缩放。
  * - 非分界线模式：双指缩放、拖动平移、双击放大/还原，反复查看调色结果。
  * - 「按住看原图」：按住覆盖显示真原图（未裁剪未调色），松开恢复当前
- *   显示（结果图/分界线状态与缩放均不受影响）。与分界线左图「构图后」
+ *   显示（结果图/分界线状态与缩放均不受影响）。与分界线左图「调色前」
  *   （裁剪后未调色）是两回事，文案分开标注。
  */
 @Composable
@@ -69,7 +69,7 @@ fun DetailScreen(
     sourceBitmap: Bitmap?,
     /** 真原图（未裁剪未调色，降采样保留）；null 时按住按钮禁用。 */
     originalBitmap: Bitmap? = null,
-    /** 左图（未调色图）标签：未裁剪「原图」，智能构图裁剪后「构图后」。 */
+    /** 左图（未调色图）标签：统一「调色前」。 */
     sourceLabel: String = "原图",
     sharing: Boolean,
     onBack: () -> Unit,
@@ -104,10 +104,12 @@ fun DetailScreen(
         return Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
     }
 
+    BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
+    // 横屏：顶/底栏压缩、隐藏操作提示，图片区最大化
+    val landscape = maxWidth > maxHeight
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color.Black)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         // 顶部栏：返回 / 标题 / 分享
@@ -116,7 +118,7 @@ fun DetailScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = onBack) {
-                Text("‹ 返回", color = Color.White, fontSize = 16.sp)
+                Text("‹ 返回", color = Primary, fontSize = 16.sp)
             }
             Spacer(Modifier.weight(1f))
             Text(
@@ -125,13 +127,13 @@ fun DetailScreen(
                     dividerMode -> "$sourceLabel / 调色后"
                     else -> "调色结果"
                 },
-                color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold
+                color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onShare, enabled = !sharing) {
                 Text(
                     if (sharing) "准备中…" else "分享",
-                    color = if (sharing) Color.Gray else Color.White, fontSize = 16.sp
+                    color = if (sharing) Muted else Primary, fontSize = 16.sp
                 )
             }
         }
@@ -271,7 +273,7 @@ fun DetailScreen(
             // 不动下层结果图/分界线/缩放状态，松开即恢复。
             if (showOriginal && originalBitmap != null) {
                 Box(
-                    Modifier.fillMaxSize().background(Color.Black),
+                    Modifier.fillMaxSize().background(Bg),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -290,7 +292,9 @@ fun DetailScreen(
 
         // 底部工具条：分界线开关 + 按住看原图 + 操作提示
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(
+                horizontal = 20.dp, vertical = if (landscape) 6.dp else 12.dp
+            ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val dividerAvailable = sourceBitmap != null
@@ -305,9 +309,9 @@ fun DetailScreen(
                         .clip(RoundedCornerShape(999.dp))
                         .background(
                             when {
-                                dividerMode -> DetailPrimary
-                                dividerAvailable -> Color(0xFF1F2937)
-                                else -> Color(0xFF111827)
+                                dividerMode -> Primary
+                                dividerAvailable -> CardColor
+                                else -> SegBg
                             }
                         )
                         .clickable(enabled = dividerAvailable) {
@@ -323,20 +327,20 @@ fun DetailScreen(
                 ) {
                     Text(
                         if (dividerMode) "关闭分界线" else "分界线对比",
-                        color = if (dividerAvailable) Color.White else Color.Gray,
+                        color = when { dividerMode -> Color.White; dividerAvailable -> Ink; else -> Muted },
                         fontSize = 15.sp, fontWeight = FontWeight.Medium
                     )
                 }
                 // 按住看真原图（未裁剪未调色）：按下显示、松开恢复，
-                // 不改变分界线/缩放状态。与分界线左图「构图后」区分。
+                // 不改变分界线/缩放状态。与分界线左图「调色前」区分。
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(
                             when {
-                                showOriginal -> DetailPrimary
-                                originalAvailable -> Color(0xFF1F2937)
-                                else -> Color(0xFF111827)
+                                showOriginal -> Primary
+                                originalAvailable -> CardColor
+                                else -> SegBg
                             }
                         )
                         .then(
@@ -359,11 +363,12 @@ fun DetailScreen(
                 ) {
                     Text(
                         if (showOriginal) "原图显示中" else "按住看原图",
-                        color = if (originalAvailable) Color.White else Color.Gray,
+                        color = when { showOriginal -> Color.White; originalAvailable -> Ink; else -> Muted },
                         fontSize = 15.sp, fontWeight = FontWeight.Medium
                     )
                 }
             }
+            if (!landscape) {
             Spacer(Modifier.height(8.dp))
             Text(
                 when {
@@ -372,9 +377,11 @@ fun DetailScreen(
                     dividerMode -> "左右拖动分界线：左$sourceLabel · 右调色后；按住看真原图"
                     else -> "双指缩放 · 拖动查看 · 双击还原 · 按住看原图"
                 },
-                color = Color(0xFF9CA3AF), fontSize = 13.sp
+                color = Muted, fontSize = 13.sp
             )
+            }
         }
+    }
     }
 }
 
@@ -384,9 +391,9 @@ private fun DetailTag(text: String, modifier: Modifier = Modifier) {
         modifier
             .padding(10.dp)
             .clip(RoundedCornerShape(999.dp))
-            .background(Color.Black.copy(alpha = 0.55f))
+            .background(Color.White.copy(alpha = 0.55f))
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
-        Text(text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(text, color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
