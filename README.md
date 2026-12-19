@@ -12,12 +12,9 @@
 
 <p align="center">
   <img src="docs/images/home.png" width="200" alt="首页">
-  <img src="docs/images/result.png" width="200" alt="调色结果">
-  <img src="docs/images/immersive.png" width="200" alt="沉浸看图">
-  <img src="docs/images/settings.png" width="200" alt="设置">
+  <img src="docs/images/processing.png" width="200" alt="正在调色">
+  <img src="docs/images/result.png" width="200" alt="调色前/后对比">
 </p>
-
-> 演示图为 UI 渲染示意，非真机截图。
 
 ## 它能做什么
 
