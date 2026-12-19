@@ -38,6 +38,33 @@
 - **VeraRetouch**（0.5B VLM 大脑 + 可微渲染器）：理解光线色彩，输出调色计划并渲染，LUT 精度可调（17³/33³/65³）。
 - **OPUS-MT**：分析文本处理，生成可读的分析说明。
 
+## 模型能力
+
+手机修图长期被困在两个极端之间：传统滤镜是不可解释的黑箱，云端大模型则要求把照片
+交出去。本项目采用的三个模型，分别从构图、调色与分析三个环节，把专业修图的决策链
+完整搬到端侧。
+
+**构图：从候选筛选到直接决策。** 美学裁剪需要在主体、上下文与画面边界之间取得平衡，
+大体积视觉语言模型虽具备语义理解，却难以部署于移动端。FrameLite 以 Qwen3.5-0.8B
+为骨干，通过三阶段训练——空间理解与构图学习、在线质量引导监督、贪心参照优化——
+将裁剪建模为直接决策问题：模型不生成候选集再逐一打分，而是直接预测完整的裁剪框。
+论文实验表明，该模型在三个美学裁剪基准上以同一权重取得领先结果，超越体积更大的
+替代方案，而其任务权重仅 224MB。
+
+**调色：让修图从黑箱变为可推理的过程。** VeraRetouch（SIGGRAPH 2026）提出首个
+全可微的多任务推理修图框架：0.5B 视觉语言模型作为推理中枢，依据画面语义与指令
+生成调色计划；全可微渲染器取代外部修图工具，使像素级调整可以端到端训练。光线、
+全局色彩与特定颜色三组控制潜变量彼此解耦，每一步调整都有明确的语义、方向与数值。
+其训练数据 AetherRetouch-1M+ 是首个百万级专业修图数据集，由逆退化流程构建——
+从专业成品反推修图前的状态与参数。该框架已在 iPhone 上完成全端侧部署验证；
+本项目将其移植至 Android，并补齐 RAW 显影与全尺寸导出。
+
+**分析：决策可读。** 调色计划经 OPUS-MT 处理后以可读文本呈现，用户看到的不只是
+结果，还有问题诊断与调整理由。
+
+整条流水线约 1.9GB 权重，模型轮流加载、用完释放；单张调色在小米 14 上约几十秒，
+切后台或黑屏均可继续。照片从选入到导出，始终不离开手机。
+
 ## 安装与权重
 
 1. 安装 APK（Android，arm64）。
@@ -76,3 +103,34 @@ Kotlin · Jetpack Compose · C++/JNI · MNN · llama.cpp · ONNX Runtime · LibR
 项目代码采用 [Apache License 2.0](LICENSE)。
 第三方组件与模型权重许可与代码许可相互独立，详见 [NOTICE](NOTICE)。
 个人学习项目，未发布正式版本。
+
+## 致谢与引用
+
+本项目站在以下开源研究的基础上，感谢原作者的公开工作：
+
+- **VeraRetouch**（调色核心）— vivo BlueImage Lab × 浙江大学，SIGGRAPH 2026。
+  论文：[arXiv:2604.27375](https://arxiv.org/abs/2604.27375) ·
+  代码：[OpenVeraTeam/VeraRetouch](https://github.com/OpenVeraTeam/VeraRetouch) ·
+  项目页：[apollo-yi.github.io/VeraRetouch](https://apollo-yi.github.io/VeraRetouch/)
+- **FrameLite**（智能构图）— 上海交通大学，基于 Qwen3.5-0.8B。
+  论文：[arXiv:2610.17639](https://arxiv.org/abs/2610.17639) ·
+  代码：[JianzeLi-114/FrameLite](https://github.com/JianzeLi-114/FrameLite)
+- **OPUS-MT**（分析文本处理）— Helsinki-NLP，CC BY 4.0。
+  模型：[Helsinki-NLP/opus-mt-en-zh](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh)
+
+```bibtex
+@article{guo2026veraretouch,
+  title  = {VeraRetouch: A Lightweight Fully Differentiable Framework for Multi-Task Reasoning Photo Retouching},
+  author = {Yihong Guo and Youwei Lyu and Jiajun Tang and Yizhuo Zhou and Hongliang Wang and Jinwei Chen and Changqing Zou and Qingnan Fan},
+  year   = {2026},
+  eprint = {2604.27375},
+  archivePrefix = {arXiv}
+}
+@article{li2026framelite,
+  title  = {FrameLite: Decision-Oriented Aesthetic Cropping with a Compact Vision--Language Model},
+  author = {Li, Jianze and Liu, Kai and Zhang, Ziqing and Zhang, Weihang and Guo, Yong and Kong, Linghe and Zhang, Yulun},
+  year   = {2026},
+  eprint = {2610.17639},
+  archivePrefix = {arXiv}
+}
+```
