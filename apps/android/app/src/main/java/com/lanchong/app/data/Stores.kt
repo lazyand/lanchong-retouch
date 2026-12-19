@@ -258,6 +258,7 @@ object SettingsStore {
     private const val KEY_SMART_CROP = "smart_crop"
     private const val KEY_LUT_PREVIEW = "lut_preview_size"
     private const val KEY_LUT_EXPORT = "lut_export_size"
+    private const val KEY_THEME = "app_theme"
 
     /** LUT 精度可选档位（边长，实际为 size³ 个采样点）；native decoder 上限 65。 */
     val LUT_SIZES = listOf(17, 33, 65)
@@ -276,6 +277,46 @@ object SettingsStore {
 
     fun resetPrompt(context: Context) {
         prefs(context).edit().remove(KEY_PROMPT).apply()
+    }
+
+    fun theme(context: Context): String =
+        prefs(context).getString(KEY_THEME, "light") ?: "light"
+
+    fun setTheme(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_THEME, value).apply()
+    }
+
+    // ---- 主题防锁死守卫 ----
+    // 非浅色主题启动时先同步落一个「启动未确认」标记，首帧稳定后清除。
+    // 若上次启动标记还在（崩溃/被杀在渲染完成前），本次启动自动回退浅色，
+    // 保证任何主题都不能把用户锁在门外。commit() 同步落盘，崩溃也不丢。
+    private const val KEY_LAUNCH_PENDING = "theme_launch_pending"
+
+    /** 返回 true 表示上次启动未确认、已回退浅色。MainActivity.onCreate 最早期调用。 */
+    fun beginLaunchGuard(context: Context): Boolean {
+        val p = prefs(context)
+        val pending = p.getBoolean(KEY_LAUNCH_PENDING, false)
+        if (pending) {
+            p.edit().putString(KEY_THEME, "light")
+                .putBoolean(KEY_LAUNCH_PENDING, false).commit()
+            return true
+        }
+        if (theme(context) != "light") {
+            p.edit().putBoolean(KEY_LAUNCH_PENDING, true).commit()
+        }
+        return false
+    }
+
+    fun markLaunchOk(context: Context) {
+        prefs(context).edit().putBoolean(KEY_LAUNCH_PENDING, false).apply()
+    }
+
+    /** 崩溃兜底：未捕获异常时同步把主题重置浅色，下次启动必能进。 */
+    fun resetThemeOnCrash(context: Context) {
+        runCatching {
+            prefs(context).edit().putString(KEY_THEME, "light")
+                .putBoolean(KEY_LAUNCH_PENDING, false).commit()
+        }
     }
 
     fun translate(context: Context): Boolean =

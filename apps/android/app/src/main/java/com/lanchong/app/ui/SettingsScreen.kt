@@ -1,5 +1,13 @@
 package com.lanchong.app.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -22,6 +31,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,26 +39,41 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lanchong.app.data.DownloadState
+import com.lanchong.app.data.ModelDownloader
+import com.lanchong.app.data.ModelPack
+import com.lanchong.app.data.ModelPackages
 import com.lanchong.app.data.ModelStore
 import com.lanchong.app.data.SettingsStore
 import java.io.File
 import kotlin.math.roundToInt
 
+/** 设置二级页。 */
+private enum class SettingsPage(val title: String) {
+    Root("设置"), Models("模型管理"), Appearance("外观"),
+    Retouch("调色"), Export("导出与存储"), About("关于懒虫调色")
+}
+
 /**
- * 设置页：模型配置导入/状态、Auto 提示词、是否翻译、LUT 精度、保存质量。
- * 全部持久化（SettingsStore / 权重目录）并真实生效。
+ * 设置页（v2.3.4 多级目录）：一级分组入口行 + 状态摘要，二级页具体选项，
+ * Push/Pop 视差转场。全部设置持久化并真实生效，不丢功能。
  */
 @Composable
 internal fun SettingsScreen(
+    appTheme: AppTheme,
+    onThemeChange: (AppTheme) -> Unit,
     missing: List<Triple<String, String, Long>>,
     modelFiles: List<File>,
     importing: Boolean,
     onImportZip: () -> Unit,
     onImportSingle: () -> Unit,
     onManageModels: () -> Unit,
+    onDeleteRetouchModel: () -> Unit,
+    onModelDownloaded: (ModelPack) -> Unit,
     smartCropEnabled: Boolean,
     onSmartCropChange: (Boolean) -> Unit,
     frameliteReady: Boolean,
@@ -72,125 +97,403 @@ internal fun SettingsScreen(
     onQualityChange: (Int) -> Unit,
     onBack: () -> Unit
 ) {
-    TopBar("设置", onBack = onBack)
-    Spacer(Modifier.height(16.dp))
+    var page by remember { mutableStateOf(SettingsPage.Root) }
+    BackHandler(enabled = page != SettingsPage.Root) { page = SettingsPage.Root }
 
-    Text("模型", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.height(4.dp))
-    Text("三个模型包分开导入，全部本地离线运行，照片不出手机。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
-    Spacer(Modifier.height(12.dp))
-    CardBox {
+    val retouchReady = missing.isEmpty()
+    AnimatedContent(
+        targetState = page,
+        transitionSpec = {
+            if (targetState != SettingsPage.Root) {
+                (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeIn()) togetherWith
+                    (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeOut())
+            } else {
+                (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeIn()) togetherWith
+                    (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeOut())
+            }
+        },
+        label = "settingsTransition"
+    ) { current ->
         Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("调色模型", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.width(8.dp))
-                if (missing.isEmpty()) Chip("全部就绪", androidx.compose.ui.graphics.Color(0xFFF0FDF4), Green)
-                else Chip("缺 ${missing.size} 个文件", AmberBg, AmberInk)
+            when (current) {
+                SettingsPage.Root -> {
+                    TopBar("设置", onBack = onBack)
+                    Spacer(Modifier.height(16.dp))
+                    CardBox {
+                        Column {
+                            SettingsEntryRow(
+                                "模型管理",
+                                listOf(
+                                    "调色包" + if (retouchReady) "已就绪" else "未下载",
+                                    "构图包" + if (frameliteReady) "已就绪" else "未下载",
+                                    "翻译包" + if (hasTranslateModel) "已就绪" else "未下载"
+                                ).joinToString(" · ")
+                            ) { page = SettingsPage.Models }
+                            EntryDivider()
+                            SettingsEntryRow("外观", appTheme.label) { page = SettingsPage.Appearance }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    CardBox {
+                        Column {
+                            SettingsEntryRow(
+                                "调色",
+                                "LUT 预览 ${lutPreviewSize}³ / 导出 ${lutExportSize}³ · 智能构图" +
+                                    if (smartCropEnabled) "开" else "关"
+                            ) { page = SettingsPage.Retouch }
+                            EntryDivider()
+                            SettingsEntryRow(
+                                "导出与存储",
+                                "保存到 Pictures/懒虫调色 · JPEG 质量 $jpegQuality"
+                            ) { page = SettingsPage.Export }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    CardBox {
+                        SettingsEntryRow("关于懒虫调色", "版本 2.3.4 · Apache-2.0 开源") {
+                            page = SettingsPage.About
+                        }
+                    }
+                }
+                SettingsPage.Models -> ModelsSettingsPage(
+                    retouchReady = retouchReady,
+                    missing = missing,
+                    modelFiles = modelFiles,
+                    frameliteReady = frameliteReady,
+                    frameliteBytes = frameliteBytes,
+                    hasTranslateModel = hasTranslateModel,
+                    translateModelDesc = translateModelDesc,
+                    importing = importing,
+                    onImportZip = onImportZip,
+                    onImportSingle = onImportSingle,
+                    onImportFrameliteModel = onImportFrameliteModel,
+                    onImportTranslateModel = onImportTranslateModel,
+                    onDeleteRetouchModel = onDeleteRetouchModel,
+                    onDeleteFrameliteModel = onDeleteFrameliteModel,
+                    onDeleteTranslateModel = onDeleteTranslateModel,
+                    onManageModels = onManageModels,
+                    onModelDownloaded = onModelDownloaded,
+                    onBack = { page = SettingsPage.Root }
+                )
+                SettingsPage.Appearance -> {
+                    TopBar("外观", onBack = { page = SettingsPage.Root })
+                    Spacer(Modifier.height(16.dp))
+                    Text("选择界面主题，立即生效并保存。", color = Muted, fontSize = 13.sp)
+                    Spacer(Modifier.height(12.dp))
+                    CardBox {
+                        Column {
+                            AppTheme.entries.forEachIndexed { index, theme ->
+                                if (index > 0) Spacer(Modifier.height(8.dp))
+                                val selected = theme == appTheme
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                        .background(if (selected) ChipBg else SegBg)
+                                        .clickable { onThemeChange(theme) }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(theme.label, color = if (selected) Primary else Ink,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                                    Spacer(Modifier.weight(1f))
+                                    if (selected) Text("✓", color = Primary, fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+                SettingsPage.Retouch -> RetouchSettingsPage(
+                    smartCropEnabled = smartCropEnabled,
+                    onSmartCropChange = onSmartCropChange,
+                    promptText = promptText,
+                    onSavePrompt = onSavePrompt,
+                    onResetPrompt = onResetPrompt,
+                    translateEnabled = translateEnabled,
+                    onTranslateChange = onTranslateChange,
+                    lutPreviewSize = lutPreviewSize,
+                    onLutPreviewChange = onLutPreviewChange,
+                    lutExportSize = lutExportSize,
+                    onLutExportChange = onLutExportChange,
+                    onBack = { page = SettingsPage.Root }
+                )
+                SettingsPage.Export -> {
+                    TopBar("导出与存储", onBack = { page = SettingsPage.Root })
+                    Spacer(Modifier.height(16.dp))
+                    CardBox {
+                        Column {
+                            Text("保存位置", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "调色结果保存为副本到 Pictures/懒虫调色，永不覆盖原图。",
+                                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    CardBox {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("JPEG 保存质量", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.weight(1f))
+                                Text("$jpegQuality", color = Primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Slider(
+                                value = jpegQuality.toFloat(),
+                                onValueChange = { onQualityChange(it.roundToInt()) },
+                                valueRange = 70f..100f,
+                                steps = 29,
+                                colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
+                            )
+                            Text(
+                                "保存副本与分享图片的质量，越高文件越大。默认 95。",
+                                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    CardBox {
+                        Column {
+                            Text("权重占用", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "调色权重 ${ModelStore.formatSize(modelFiles.sumOf { it.length() })}" +
+                                    " · 构图模型 ${ModelStore.formatSize(frameliteBytes)}。" +
+                                    "权重存放在应用目录，卸载应用会一并删除；可在「模型管理」里逐个删除。",
+                                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+                            )
+                        }
+                    }
+                }
+                SettingsPage.About -> AboutSettingsPage(onBack = { page = SettingsPage.Root })
+            }
+        }
+    }
+}
+
+/** 一级入口行：标题 + 状态摘要 + ›。 */
+@Composable
+private fun SettingsEntryRow(title: String, summary: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 4.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text(summary, color = Muted, fontSize = 12.sp)
+        }
+        Text("›", color = Muted, fontSize = 20.sp)
+    }
+}
+
+@Composable
+private fun EntryDivider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+}
+
+/** 模型管理二级页：三包按需下载（断点续传+校验）+ 手动导入兜底。 */
+@Composable
+private fun ModelsSettingsPage(
+    retouchReady: Boolean,
+    missing: List<Triple<String, String, Long>>,
+    modelFiles: List<File>,
+    frameliteReady: Boolean,
+    frameliteBytes: Long,
+    hasTranslateModel: Boolean,
+    translateModelDesc: String,
+    importing: Boolean,
+    onImportZip: () -> Unit,
+    onImportSingle: () -> Unit,
+    onImportFrameliteModel: () -> Unit,
+    onImportTranslateModel: () -> Unit,
+    onDeleteRetouchModel: () -> Unit,
+    onDeleteFrameliteModel: () -> Unit,
+    onDeleteTranslateModel: () -> Unit,
+    onManageModels: () -> Unit,
+    onModelDownloaded: (ModelPack) -> Unit,
+    onBack: () -> Unit
+) {
+    TopBar("模型管理", onBack = onBack)
+    Spacer(Modifier.height(16.dp))
+    Text(
+        "三个模型包分开下载、按需选择，全部本地离线运行，照片不出手机。" +
+            "下载走 GitHub Release，支持断点续传与完整性校验；也可以手动导入 zip。",
+        color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+    )
+    Spacer(Modifier.height(12.dp))
+
+    ModelPackCard(
+        pack = ModelPackages.RETOUCH,
+        ready = retouchReady,
+        readyText = "5 个权重文件齐全，共 ${ModelStore.formatSize(modelFiles.sumOf { it.length() })}，可离线调色。",
+        missingText = "缺少：${missing.joinToString("、") { it.first }}。下载或导入后即可离线调色。",
+        importing = importing,
+        onImport = onImportZip,
+        importLabel = "手动导入权重包 zip",
+        onDelete = onDeleteRetouchModel,
+        onModelDownloaded = onModelDownloaded,
+        extra = {
+            Spacer(Modifier.height(6.dp))
+            Row {
+                TextButton(onClick = onImportSingle, enabled = !importing) {
+                    Text("逐个导入单个文件", color = Primary, fontSize = 14.sp)
+                }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onManageModels) {
                     Text("管理文件 ›", color = Primary, fontSize = 14.sp)
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                if (missing.isEmpty()) {
-                    "5 个权重文件齐全，共 ${ModelStore.formatSize(modelFiles.sumOf { it.length() })}，可离线调色。"
-                } else {
-                    "缺少：${missing.joinToString("、") { it.first }}。" +
-                        "权重包约 807 MB，不进 APK，导入 zip 后即可离线调色。"
-                },
-                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
-            )
-            Spacer(Modifier.height(14.dp))
-            PrimaryButton(
-                if (importing) "导入中…（大文件请稍候）" else "导入权重包 zip（一键）",
-                enabled = !importing,
-                onClick = onImportZip
-            )
-            Spacer(Modifier.height(10.dp))
-            SecondaryButton("逐个导入单个文件", enabled = !importing, onClick = onImportSingle)
         }
-    }
+    )
     Spacer(Modifier.height(12.dp))
+    ModelPackCard(
+        pack = ModelPackages.FRAMELITE,
+        ready = frameliteReady,
+        readyText = "FrameLite 构图模型已就绪（${ModelStore.formatSize(frameliteBytes)}），与调色权重分开存放。",
+        missingText = "下载或导入后即可先裁后调；未就绪时不裁剪、直接调色，不影响使用。",
+        importing = importing,
+        onImport = onImportFrameliteModel,
+        importLabel = "手动导入构图模型包（.zip）",
+        onDelete = onDeleteFrameliteModel,
+        onModelDownloaded = onModelDownloaded
+    )
+    Spacer(Modifier.height(12.dp))
+    ModelPackCard(
+        pack = ModelPackages.TRANSLATE,
+        ready = hasTranslateModel,
+        readyText = translateModelDesc,
+        missingText = translateModelDesc +
+            " 下载或导入 OPUS-MT 翻译包后整段翻译约数秒；旧版 .gguf 翻译模型仍可手动导入兼容。",
+        importing = importing,
+        onImport = onImportTranslateModel,
+        importLabel = "手动导入翻译模型包（.zip）",
+        onDelete = onDeleteTranslateModel,
+        onModelDownloaded = onModelDownloaded
+    )
+}
+
+/** 单个模型包卡片：名称+大小+状态，下载/暂停/继续/重试/删除 + 手动导入兜底。 */
+@Composable
+private fun ModelPackCard(
+    pack: ModelPack,
+    ready: Boolean,
+    readyText: String,
+    missingText: String,
+    importing: Boolean,
+    onImport: () -> Unit,
+    importLabel: String,
+    onDelete: () -> Unit,
+    onModelDownloaded: (ModelPack) -> Unit,
+    extra: @Composable () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val progressMap by ModelDownloader.progress.collectAsState()
+    val progress = progressMap[pack.id]
+    val partial = remember(progress?.state, ready) {
+        if (progress == null) ModelDownloader.partialBytes(context, pack) else progress.downloadedBytes
+    }
     CardBox {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("构图模型", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(pack.title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.width(8.dp))
-                if (frameliteReady) {
-                    Chip("已导入", androidx.compose.ui.graphics.Color(0xFFF0FDF4), Green)
-                } else {
-                    Chip("未导入", AmberBg, AmberInk)
-                }
+                if (ready) Chip("已就绪", ChipGreenBg, Green)
+                else Chip("未下载", AmberBg, AmberInk)
+                Spacer(Modifier.weight(1f))
+                Text(ModelStore.formatSize(pack.sizeBytes), color = Muted, fontSize = 13.sp)
             }
             Spacer(Modifier.height(6.dp))
-            Text(
-                if (frameliteReady) {
-                    "FrameLite 构图模型已就绪（${ModelStore.formatSize(frameliteBytes)}），" +
-                        "与调色权重分开存放。关闭上方开关则不裁剪。"
-                } else {
-                    "导入 FrameLite 构图模型包 zip 后即可先裁后调；" +
-                        "未导入时不裁剪、直接调色，不影响使用。"
-                },
-                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
-            )
-            Spacer(Modifier.height(14.dp))
-            SecondaryButton(
-                if (importing) "导入中…（大文件请稍候）" else "导入构图模型包（.zip）",
-                enabled = !importing,
-                onClick = onImportFrameliteModel
-            )
-            if (frameliteReady) {
+            Text(pack.desc, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+            Text(if (ready) readyText else missingText,
+                color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+
+            val state = progress?.state ?: DownloadState.Idle
+            if (!ready && (state == DownloadState.Downloading || state == DownloadState.Paused ||
+                    state == DownloadState.Verifying || state == DownloadState.Installing ||
+                    state == DownloadState.Failed || partial > 0)
+            ) {
+                Spacer(Modifier.height(12.dp))
+                val downloaded = progress?.downloadedBytes ?: partial
+                LinearProgressIndicator(
+                    progress = { (downloaded.toFloat() / pack.sizeBytes).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                    color = Primary, trackColor = SegBg
+                )
                 Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onDeleteFrameliteModel, enabled = !importing) {
-                    Text("删除构图模型", color = AmberInk, fontSize = 14.sp)
-                }
+                Text(
+                    when (state) {
+                        DownloadState.Downloading ->
+                            "下载中 ${ModelStore.formatSize(downloaded)} / ${ModelStore.formatSize(pack.sizeBytes)}"
+                        DownloadState.Paused ->
+                            "已暂停 ${ModelStore.formatSize(downloaded)} / ${ModelStore.formatSize(pack.sizeBytes)}"
+                        DownloadState.Verifying -> "下载完成，正在校验完整性…"
+                        DownloadState.Installing -> "校验通过，正在安装…"
+                        DownloadState.Failed -> progress?.error ?: "下载失败，可重试"
+                        else -> "已有断点 ${ModelStore.formatSize(partial)}，可继续下载"
+                    },
+                    color = if (state == DownloadState.Failed) AmberInk else Muted,
+                    fontSize = 13.sp, lineHeight = 19.sp
+                )
             }
+
+            Spacer(Modifier.height(14.dp))
+            if (ready) {
+                TextButton(onClick = onDelete, enabled = !importing) {
+                    Text("删除${pack.title}", color = AmberInk, fontSize = 14.sp)
+                }
+            } else when (state) {
+                DownloadState.Downloading -> SecondaryButton("暂停下载") {
+                    ModelDownloader.pause(pack)
+                }
+                DownloadState.Verifying, DownloadState.Installing ->
+                    PrimaryButton("处理中…", enabled = false) {}
+                else -> PrimaryButton(
+                    when {
+                        state == DownloadState.Failed -> "重试下载（断点续传）"
+                        partial > 0 -> "继续下载"
+                        else -> "下载${pack.title}（${ModelStore.formatSize(pack.sizeBytes)}）"
+                    },
+                    enabled = !importing
+                ) { ModelDownloader.start(context, pack, onModelDownloaded) }
+            }
+            if (!ready) {
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton(
+                    if (importing) "导入中…（大文件请稍候）" else importLabel,
+                    enabled = !importing,
+                    onClick = onImport
+                )
+            }
+            extra()
         }
     }
-    Spacer(Modifier.height(12.dp))
-    CardBox {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("翻译模型", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.width(8.dp))
-                if (hasTranslateModel) {
-                    Chip("专用模型", androidx.compose.ui.graphics.Color(0xFFF0FDF4), Green)
-                } else {
-                    Chip("复用调色大脑", AmberBg, AmberInk)
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                translateModelDesc +
-                    " 导入 OPUS-MT 翻译包 zip（约 150 MB）即可，整段翻译约数秒，" +
-                    "与调色权重分开存放，不影响调色。旧版 .gguf 翻译模型仍可导入兼容。",
-                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
-            )
-            Spacer(Modifier.height(14.dp))
-            SecondaryButton(
-                if (importing) "导入中…（大文件请稍候）" else "导入翻译模型包（.zip）",
-                enabled = !importing,
-                onClick = onImportTranslateModel
-            )
-            if (hasTranslateModel) {
-                Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onDeleteTranslateModel, enabled = !importing) {
-                    Text("删除专用翻译模型", color = AmberInk, fontSize = 14.sp)
-                }
-            }
-        }
-    }
-    Spacer(Modifier.height(28.dp))
-    Text("调色", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.height(4.dp))
+}
+
+/** 调色二级页：智能构图、Auto 提示词、翻译开关、LUT 精度。 */
+@Composable
+private fun RetouchSettingsPage(
+    smartCropEnabled: Boolean,
+    onSmartCropChange: (Boolean) -> Unit,
+    promptText: String,
+    onSavePrompt: (String) -> Unit,
+    onResetPrompt: () -> Unit,
+    translateEnabled: Boolean,
+    onTranslateChange: (Boolean) -> Unit,
+    lutPreviewSize: Int,
+    onLutPreviewChange: (Int) -> Unit,
+    lutExportSize: Int,
+    onLutExportChange: (Int) -> Unit,
+    onBack: () -> Unit
+) {
+    TopBar("调色", onBack = onBack)
+    Spacer(Modifier.height(16.dp))
     Text("构图、提示词、分析翻译与导出精度。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
     Spacer(Modifier.height(12.dp))
     CardBox {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("先智能构图再调色", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(4.dp))
@@ -228,9 +531,7 @@ internal fun SettingsScreen(
                 TextButton(
                     onClick = { onResetPrompt() },
                     enabled = draft != SettingsStore.DEFAULT_PROMPT
-                ) {
-                    Text("恢复默认", color = Primary, fontSize = 14.sp)
-                }
+                ) { Text("恢复默认", color = Primary, fontSize = 14.sp) }
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = { onSavePrompt(draft) },
@@ -238,11 +539,7 @@ internal fun SettingsScreen(
                 ) {
                     Text(
                         "保存提示词",
-                        color = if (draft.isNotBlank() && draft.trim() != promptText) {
-                            Primary
-                        } else {
-                            Muted
-                        },
+                        color = if (draft.isNotBlank() && draft.trim() != promptText) Primary else Muted,
                         fontSize = 14.sp, fontWeight = FontWeight.Medium
                     )
                 }
@@ -261,10 +558,7 @@ internal fun SettingsScreen(
     }
     Spacer(Modifier.height(12.dp))
     CardBox {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("完成后翻译成中文", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(4.dp))
@@ -302,35 +596,16 @@ internal fun SettingsScreen(
             LutSizeRow("导出精度", lutExportSize, onLutExportChange)
         }
     }
-    Spacer(Modifier.height(12.dp))
+}
+
+/** 关于二级页：后台运行权限、诊断日志、版本与许可。 */
+@Composable
+private fun AboutSettingsPage(onBack: () -> Unit) {
+    TopBar("关于懒虫调色", onBack = onBack)
+    Spacer(Modifier.height(16.dp))
     CardBox {
         Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("JPEG 保存质量", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.weight(1f))
-                Text("$jpegQuality", color = Primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Slider(
-                value = jpegQuality.toFloat(),
-                onValueChange = { onQualityChange(it.roundToInt()) },
-                valueRange = 70f..100f,
-                steps = 29,
-                colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
-            )
-            Text(
-                "保存副本与分享图片的质量，越高文件越大。默认 95。",
-                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
-            )
-        }
-    }
-    Spacer(Modifier.height(28.dp))
-    Text("关于", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.height(4.dp))
-    Text("后台运行与版本信息。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
-    Spacer(Modifier.height(12.dp))
-    CardBox {
-        Column {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val ctx = LocalContext.current
             var refresh by remember { mutableStateOf(0) }
             val notifOk = remember(refresh) {
                 androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled()
@@ -339,6 +614,8 @@ internal fun SettingsScreen(
                 ctx.getSystemService(android.os.PowerManager::class.java)
                     ?.isIgnoringBatteryOptimizations(ctx.packageName) == true
             }
+            Text("后台运行", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
             Text(
                 "切后台/黑屏继续调色需要下面两项都打开。小米 HyperOS 在通知被关时" +
                     "会把处理中的进程冻结（计时走但不推进），电池策略非「无限制」也会冻结。",
@@ -348,7 +625,7 @@ internal fun SettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("通知权限", color = Ink, fontSize = 15.sp)
                 Spacer(Modifier.width(8.dp))
-                if (notifOk) Chip("已开启", androidx.compose.ui.graphics.Color(0xFFF0FDF4), Green)
+                if (notifOk) Chip("已开启", ChipGreenBg, Green)
                 else Chip("未开启", AmberBg, AmberInk)
                 Spacer(Modifier.weight(1f))
                 if (!notifOk) TextButton(onClick = {
@@ -362,7 +639,7 @@ internal fun SettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("电池无限制", color = Ink, fontSize = 15.sp)
                 Spacer(Modifier.width(8.dp))
-                if (batteryOk) Chip("已豁免", androidx.compose.ui.graphics.Color(0xFFF0FDF4), Green)
+                if (batteryOk) Chip("已豁免", ChipGreenBg, Green)
                 else Chip("未豁免", AmberBg, AmberInk)
                 Spacer(Modifier.weight(1f))
                 if (!batteryOk) TextButton(onClick = {
@@ -397,11 +674,13 @@ internal fun SettingsScreen(
     }
     Spacer(Modifier.height(12.dp))
     Text(
-        "懒虫调色 v2.2.2 · Apache-2.0 开源 · 纯离线运行，照片不出手机。权重存放在应用目录，卸载应用会一并删除。\n" +
-            "调色时切到后台会继续处理，进度显示在通知栏；通知权限与电池无限制需开启，否则小米系统会冻结后台处理（见上方「后台运行」）。",
+        "懒虫调色 v2.3.4 · Apache-2.0 开源 · 照片与调色全程本地处理，不出手机；" +
+            "联网仅用于你在「模型管理」里主动下载权重包。权重存放在应用目录，卸载应用会一并删除。\n" +
+            "模型许可：VeraRetouch 权重禁商用；FrameLite、OPUS-MT 以其各自开源许可为准。",
         color = Muted, fontSize = 12.sp, lineHeight = 18.sp
     )
 }
+
 /** LUT 精度三档选择行（17³ 快速 / 33³ 均衡 / 65³ 精细），选中态主蓝填充。 */
 @Composable
 private fun LutSizeRow(label: String, selected: Int, onSelect: (Int) -> Unit) {
@@ -419,7 +698,7 @@ private fun LutSizeRow(label: String, selected: Int, onSelect: (Int) -> Unit) {
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) Primary else androidx.compose.ui.graphics.Color.White)
+                        .background(if (isSelected) Primary else CardColor)
                         .border(
                             1.dp,
                             if (isSelected) Primary else Line,

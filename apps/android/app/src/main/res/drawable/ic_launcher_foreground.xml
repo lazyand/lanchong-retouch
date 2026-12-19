@@ -1,43 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 自制图标：蓝底 + 白色三条调色滑杆（轨道 + 圆钮） -->
+<!-- 图标 B「懒虫曲线」：白底 + 蓝色 S 曲线虫身（调色曲线梗）+ 浅蓝头。
+     原造型 viewBox 100，按安全区收进中心 66%（坐标 x'=17+0.66x）映射到 108。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 滑杆轨道 -->
+    <!-- 触角 -->
     <path
-        android:pathData="M30,38 L78,38"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="5"
+        android:pathData="M65.8,36.8 q2.6,-5.3 6.6,-5.9"
+        android:strokeColor="#3482FF"
+        android:strokeWidth="2.6"
         android:strokeLineCap="round" />
+    <!-- 虫身 S 曲线 -->
     <path
-        android:pathData="M30,54 L78,54"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="5"
+        android:pathData="M28.9,61.9 Q38.1,46 50,55.3 T71.1,46"
+        android:strokeColor="#3482FF"
+        android:strokeWidth="7.3"
         android:strokeLineCap="round" />
+    <!-- 头 -->
     <path
-        android:pathData="M30,70 L78,70"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="5"
-        android:strokeLineCap="round" />
-    <!-- 圆钮（蓝芯白环） -->
+        android:pathData="M71.1,46 m-7.3,0 a7.3,7.3 0 1,0 14.6,0 a7.3,7.3 0 1,0 -14.6,0"
+        android:fillColor="#5DB8FF" />
+    <!-- 眼睛 -->
     <path
-        android:pathData="M66,38 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0"
+        android:pathData="M73.1,44 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0"
         android:fillColor="#FFFFFF" />
-    <path
-        android:pathData="M66,38 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0"
-        android:fillColor="#2563EB" />
-    <path
-        android:pathData="M44,54 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0"
-        android:fillColor="#FFFFFF" />
-    <path
-        android:pathData="M44,54 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0"
-        android:fillColor="#2563EB" />
-    <path
-        android:pathData="M58,70 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0"
-        android:fillColor="#FFFFFF" />
-    <path
-        android:pathData="M58,70 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0"
-        android:fillColor="#2563EB" />
 </vector>
