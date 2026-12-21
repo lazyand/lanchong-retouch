@@ -12,8 +12,8 @@ android {
         applicationId = "com.lanchong.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "2.3.10"
+        versionCode = 27
+        versionName = "2.3.11"
         ndk { abiFilters += "arm64-v8a" }
     }
     // 签名策略（详见 docs/signing.md）：
@@ -38,7 +38,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
