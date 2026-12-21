@@ -155,31 +155,44 @@ object ModelDownloader {
         jobs[pack.id]?.cancel()
     }
 
-    /** 删除断点文件并回到未下载状态。 */
-    fun discardPartial(context: Context, pack: ModelPack) {
-        pause(pack)
-        runCatching { partFile(context, pack).delete() }
-        update(pack.id, DownloadProgress(DownloadState.Idle, 0L, pack.sizeBytes))
-    }
+    /** 断点失效（416 或 206 起点不符）：删断点从头重试一次的信号。 */
+    private class RestartFromZeroException : Exception("断点失效，从头重试")
 
     private fun download(context: Context, pack: ModelPack) {
         val part = partFile(context, pack)
         var existing = if (part.isFile) part.length() else 0L
-        if (existing > pack.sizeBytes) { part.delete(); existing = 0L }
-        if (existing == pack.sizeBytes) return
+        when (DownloadPolicy.resumeDecision(existing, pack.sizeBytes)) {
+            DownloadPolicy.ResumeDecision.DiscardAndRestart -> {
+                part.delete(); existing = 0L
+            }
+            DownloadPolicy.ResumeDecision.AlreadyComplete -> return
+            else -> Unit
+        }
 
         val urls = listOf(pack.url, pack.mirrorUrl).filter { it.isNotBlank() }
         var lastError: Exception? = null
-        for (url in urls) {
-            try {
-                downloadFrom(url, pack, part, existing)
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-                existing = if (part.isFile) part.length() else 0L
+        // 至多两轮：第二轮仅在断点失效（416/206 错位）删断点后从头下，给出口不卡死
+        for (round in 0..1) {
+            for (url in urls) {
+                try {
+                    downloadFrom(url, pack, part, existing)
+                    return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RestartFromZeroException) {
+                    part.delete()
+                    existing = 0L
+                    lastError = e
+                    break // 跳出 url 循环，进下一轮从头下
+                } catch (e: Exception) {
+                    lastError = e
+                    existing = if (part.isFile) part.length() else 0L
+                }
             }
+            if (lastError !is RestartFromZeroException) break
+        }
+        if (lastError is RestartFromZeroException) {
+            throw IllegalStateException("服务器拒绝断点续传，已清除断点，请重新下载")
         }
         throw lastError ?: IllegalStateException("无可用下载地址")
     }
@@ -194,11 +207,20 @@ object ModelDownloader {
         }
         try {
             val code = conn.responseCode
-            // 206 = 服务器接受断点续传；200 = 不支持 Range，从头下
-            val append = existing > 0 && code == HttpURLConnection.HTTP_PARTIAL
-            if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
-                throw IllegalStateException("服务器返回 HTTP $code")
+            // 206 必须校验 Content-Range 起点与断点一致，错位拼文件必坏；
+            // 416/错位删断点从头重试一次；200 不支持 Range 截断从头写。
+            val rangeStart = DownloadPolicy.parseContentRangeStart(
+                conn.getHeaderField("Content-Range")
+            )
+            val decision = DownloadPolicy.responseDecision(existing, code, rangeStart)
+            when (decision) {
+                DownloadPolicy.ResponseDecision.RetryFreshRequest ->
+                    throw RestartFromZeroException()
+                DownloadPolicy.ResponseDecision.Fail ->
+                    throw IllegalStateException("服务器返回 HTTP $code")
+                else -> Unit
             }
+            val append = decision == DownloadPolicy.ResponseDecision.Append
             var downloaded = if (append) existing else 0L
             update(pack.id, DownloadProgress(DownloadState.Downloading, downloaded, pack.sizeBytes))
             RandomAccessFile(part, "rw").use { raf ->
@@ -210,6 +232,14 @@ object ModelDownloader {
                         if (pack.id in pauseRequested) throw CancellationException("paused")
                         val n = input.read(buffer)
                         if (n < 0) break
+                        // 写入上限：服务器给多于预期的数据立即中止并清坏文件，
+                        // 不让超大 .part 占空间或拼出校验必失败的文件。
+                        if (DownloadPolicy.exceedsExpected(downloaded + n, pack.sizeBytes)) {
+                            raf.setLength(0)
+                            throw IllegalStateException(
+                                "下载数据超过预期大小，已中止并清除，请重新下载"
+                            )
+                        }
                         raf.write(buffer, 0, n)
                         downloaded += n
                         if (downloaded - lastReport >= 1024 * 1024) {
@@ -239,7 +269,9 @@ object ModelDownloader {
                 digest.update(buffer, 0, n)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) } == expected
+        return DownloadPolicy.sha256Matches(
+            DownloadPolicy.digestToHex(digest.digest()), expected
+        )
     }
 
     /** 复用手动导入的 zip 解压逻辑安装，成功与否以模型就绪状态为准。 */

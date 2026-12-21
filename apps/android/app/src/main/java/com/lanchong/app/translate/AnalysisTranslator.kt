@@ -2,7 +2,9 @@ package com.lanchong.app.translate
 
 import android.content.Context
 import com.lanchong.app.data.ModelStore
+import com.lanchong.app.engine.ModelResidencyRegistry
 import com.lanchong.app.engine.NativeEngine
+import com.lanchong.app.service.DiagLog
 
 class TranslateException(message: String) : Exception(message)
 class TranslateCancelled : Exception("cancelled")
@@ -53,7 +55,15 @@ object AnalysisTranslator {
         else ModelStore.translateFile(context) ?: ModelStore.ggufFile(context)
             ?: throw TranslateException("没有可用的翻译模型权重")
         try {
-            return translateInner(context, analysisEn, useOpus, gguf, isCancelled, onStage)
+            // 翻译整段驻留登记（与调色阶段互斥登记；被拒只记日志不阻断）
+            return ModelResidencyRegistry.withResidency(
+                if (useOpus) "opus-translate" else "translate-gguf",
+                if (useOpus) ModelResidencyRegistry.UNITS_OPUS
+                else ModelResidencyRegistry.UNITS_TRANSLATE_GGUF,
+                { reason -> DiagLog.log(context, "驻留登记被拒（不阻断）：$reason") }
+            ) {
+                translateInner(context, analysisEn, useOpus, gguf, isCancelled, onStage)
+            }
         } catch (e: TranslateCancelled) {
             throw e
         } catch (e: TranslateException) {

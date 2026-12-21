@@ -6,8 +6,6 @@ import android.net.Uri
 import android.util.Log
 import com.homesoft.photo.libraw.LibRaw
 import com.lanchong.app.service.DiagLog
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
  * RAW 显影原型（LibRaw 0.21.2，经 AndroidLibRaw 2.0.7 JNI 动态链接，
@@ -33,6 +31,11 @@ import kotlin.math.roundToInt
 object RawDeveloper {
 
     private const val TAG = "RawDeveloper"
+
+    /** 最近一次显影是否因长边超 maxDim 被缩小（ImageStore 转交流水线告知用户）。 */
+    @Volatile
+    var lastDevelopCapped: Boolean = false
+        private set
 
     /** 只读文件头 32 字节判断是否为 RAW。读不到/太短一律按非 RAW 处理。 */
     fun isRaw(context: Context, uri: Uri): Boolean {
@@ -148,13 +151,12 @@ object RawDeveloper {
         return null
     }
 
+    /** 尺寸走 ExportSizePolicy（与普通解码同一取整规则），并记录 capped 标志。 */
     private fun scaleDown(bitmap: Bitmap, maxDim: Int): Bitmap {
-        val longEdge = max(bitmap.width, bitmap.height)
-        if (maxDim <= 0 || longEdge <= maxDim) return bitmap
-        val scale = maxDim.toFloat() / longEdge
-        val w = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
-        val h = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val target = ExportSizePolicy.cappedSize(bitmap.width, bitmap.height, maxDim)
+        lastDevelopCapped = target.capped
+        if (!target.capped) return bitmap
+        val scaled = Bitmap.createScaledBitmap(bitmap, target.width, target.height, true)
         if (scaled !== bitmap) bitmap.recycle()
         return scaled
     }

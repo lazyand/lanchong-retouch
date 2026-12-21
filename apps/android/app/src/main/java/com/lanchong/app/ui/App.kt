@@ -93,7 +93,9 @@ import com.lanchong.app.data.SettingsStore
 import com.lanchong.app.engine.Modes
 import com.lanchong.app.engine.RetouchCancelled
 import com.lanchong.app.engine.RetouchPipeline
+import com.lanchong.app.engine.ErrorPolicy
 import com.lanchong.app.service.ProcessingService
+import com.lanchong.app.service.TaskStateMachine
 import com.lanchong.app.translate.AnalysisTranslator
 import com.lanchong.app.translate.TranslateCancelled
 import kotlinx.coroutines.Dispatchers
@@ -152,6 +154,32 @@ fun LanChongApp() {
     }
     // 源图含透明像素时保存/分享按 PNG 导出（保留透明通道）
     var resultExportAsPng by remember { mutableStateOf(false) }
+    // 源图长边超 16384 已等比缩小（结果页小字告知，不静默缩小）
+    var resultExportCapped by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    // 全局 job 互斥（规格「模型调度」）：开始调色/重试翻译/导出重烘
+    // 任一在跑时拒绝新任务，防止双模型并发驻留。
+    val jobBusy = remember { AtomicBoolean(false) }
+    var jobName by remember { mutableStateOf("") }
+    // 任务状态机（规格「后台保活」）：取消/完成判定走合法迁移
+    var taskState by remember { mutableStateOf(TaskStateMachine.State.Idle) }
+    fun applyTaskEvent(event: TaskStateMachine.Event): Boolean {
+        val next = TaskStateMachine.transition(taskState, event) ?: return false
+        taskState = next
+        return true
+    }
+    fun tryBeginJob(name: String): Boolean {
+        if (!jobBusy.compareAndSet(false, true)) {
+            toast = "已有任务进行中（$jobName），请等它完成再试"
+            return false
+        }
+        jobName = name
+        return true
+    }
+    fun endJob() {
+        jobName = ""
+        jobBusy.set(false)
+    }
     var analysisEn by remember { mutableStateOf("") }
     var analysisZh by remember { mutableStateOf("") }
     var translateFailed by remember { mutableStateOf(false) }
@@ -176,7 +204,6 @@ fun LanChongApp() {
     var styleCustom by remember { mutableStateOf("") }
     var paramValues by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     var mixerExpanded by remember { mutableStateOf(false) }
-    var toast by remember { mutableStateOf<String?>(null) }
     var modelsVersion by remember { mutableIntStateOf(0) }
     var modelFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var missing by remember { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
@@ -225,6 +252,8 @@ fun LanChongApp() {
         notifPermAnswered++
     }
     fun startRetouchInternal(uri: Uri, forceNoCrop: Boolean = false) {
+        if (!tryBeginJob("调色")) return
+        applyTaskEvent(TaskStateMachine.Event.Start)
         val cropEnabled = smartCrop && !forceNoCrop
         cancelFlag.set(false)
         cancelling = false
@@ -235,6 +264,7 @@ fun LanChongApp() {
         originalBitmap = null
         resultHeadLatent = null
         resultExportAsPng = false
+        resultExportCapped = false
         cropApplied = false
         cropAreaRatio = null
         cropNote = null
@@ -246,7 +276,9 @@ fun LanChongApp() {
         screen = Screen.Analyzing
         // 前台点击开始时启动前台服务（Android 14+ 合规）：调色+翻译全程
         // 切后台继续跑，通知显示阶段；完成/失败/取消在 finally 停止。
-        ProcessingService.start(context, stageText)
+        if (!ProcessingService.start(context, stageText)) {
+            toast = "后台保活启动失败，切后台可能被暂停，请尽量留在前台等待"
+        }
         scope.launch(Dispatchers.Default) {
             var finishedOk = false
             try {
@@ -315,6 +347,7 @@ fun LanChongApp() {
                     resultHeadLatent = result.headLatent
                     resultPreviewLutSize = result.previewLutSize
                     resultExportAsPng = result.exportAsPng
+                    resultExportCapped = result.exportCapped
                     cropApplied = result.cropBox != null && result.cropNote == null
                     cropAreaRatio = result.cropAreaRatio
                     cropNote = result.cropNote
@@ -333,22 +366,38 @@ fun LanChongApp() {
                 }
             } catch (e: RetouchCancelled) {
                 withContext(Dispatchers.Main) {
+                    applyTaskEvent(TaskStateMachine.Event.CancelConfirmed)
                     cancelling = false
                     screen = Screen.Home
                     toast = "已取消"
                 }
+            } catch (e: OutOfMemoryError) {
+                // OOM 不闪退：中文文案+出口（规格「错误状态」）
+                withContext(Dispatchers.Main) {
+                    applyTaskEvent(TaskStateMachine.Event.Fail)
+                    cancelling = false
+                    errorMsg = ErrorPolicy.displayText(ErrorPolicy.present(
+                        ErrorPolicy.Stage.Render, e.javaClass.name, e.message
+                    ))
+                    screen = Screen.Failed
+                }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
+                    applyTaskEvent(TaskStateMachine.Event.Fail)
                     cancelling = false
                     errorMsg = e.message ?: "调色失败，请重试"
                     screen = Screen.Failed
                 }
             } finally {
+                withContext(Dispatchers.Main) {
+                    if (finishedOk) applyTaskEvent(TaskStateMachine.Event.Complete)
+                }
                 // 成功发完成通知（切后台时能知道好了），失败/取消直接停不常驻
                 ProcessingService.stop(
                     context,
                     if (finishedOk) "调色完成，点开查看结果" else null
                 )
+                endJob()
             }
         }
     }
@@ -379,9 +428,13 @@ fun LanChongApp() {
 
     fun retryTranslate() {
         if (translating || analysisEn.isBlank()) return
+        if (!tryBeginJob("翻译")) return
+        applyTaskEvent(TaskStateMachine.Event.Start)
         translating = true
         cancelFlag.set(false)
-        ProcessingService.start(context, "正在翻译成中文…")
+        if (!ProcessingService.start(context, "正在翻译成中文…")) {
+            toast = "后台保活启动失败，切后台可能被暂停，请尽量留在前台等待"
+        }
         scope.launch(Dispatchers.Default) {
             var finishedOk = false
             try {
@@ -405,10 +458,17 @@ fun LanChongApp() {
                     toast = "翻译仍失败，可导入专用翻译模型或在设置关闭翻译看英文"
                 }
             } finally {
+                withContext(Dispatchers.Main) {
+                    applyTaskEvent(
+                        if (finishedOk) TaskStateMachine.Event.Complete
+                        else TaskStateMachine.Event.Fail
+                    )
+                }
                 ProcessingService.stop(
                     context,
                     if (finishedOk) "翻译完成，点开查看" else null
                 )
+                endJob()
             }
         }
     }
@@ -526,7 +586,14 @@ fun LanChongApp() {
     // 分析页预览解码（降采样 + EXIF 校正）
     LaunchedEffect(pickedUri) {
         val uri = pickedUri ?: return@LaunchedEffect
-        val bmp = withContext(Dispatchers.IO) { ImageStore.loadPreview(context, uri) }
+        val bmp = try {
+            withContext(Dispatchers.IO) { ImageStore.loadPreview(context, uri) }
+        } catch (e: OutOfMemoryError) {
+            toast = ErrorPolicy.present(ErrorPolicy.ErrorKind.OutOfMemory).message
+            null
+        } catch (e: Exception) {
+            null
+        }
         if (pickedUri == uri) {
             preview = bmp
             previewFailed = bmp == null
@@ -619,9 +686,10 @@ fun LanChongApp() {
                 sharing = sharing,
                 onBack = { screen = Screen.Result },
                 onShare = {
-                    if (resultBitmap != null && !sharing) {
+                    if (resultBitmap != null && !sharing && tryBeginJob("导出")) {
                         sharing = true
                         scope.launch {
+                          try {
                             // 分享按导出档重烘（失败回退预览图并提示）
                             var exportBmp: Bitmap? = null
                             var rebaked = false
@@ -629,6 +697,13 @@ fun LanChongApp() {
                             try {
                                 val (bmp, isNew) = renderExportBitmap()
                                 exportBmp = bmp; rebaked = isNew
+                            } catch (e: OutOfMemoryError) {
+                                // OOM 不回退硬撑：中文文案提示，不闪退
+                                sharing = false
+                                toast = ErrorPolicy.present(
+                                    ErrorPolicy.ErrorKind.OutOfMemory
+                                ).message
+                                return@launch
                             } catch (e: Exception) {
                                 exportBmp = resultBitmap; exportFailed = true
                             }
@@ -651,6 +726,14 @@ fun LanChongApp() {
                             } else {
                                 toast = "分享准备失败，请重试"
                             }
+                          } catch (e: OutOfMemoryError) {
+                            sharing = false
+                            toast = ErrorPolicy.present(
+                                ErrorPolicy.ErrorKind.OutOfMemory
+                            ).message
+                          } finally {
+                            endJob()
+                          }
                         }
                     }
                 }
@@ -726,9 +809,12 @@ fun LanChongApp() {
                     cancelling = cancelling,
                     onImageClick = { immersiveKind = 0 },
                     onCancel = {
-                        cancelling = true
-                        cancelFlag.set(true)
-                        ProcessingService.update(context, "正在取消…")
+                        // 只有 Running 可取消；重复点取消非法迁移直接忽略
+                        if (applyTaskEvent(TaskStateMachine.Event.CancelRequest)) {
+                            cancelling = true
+                            cancelFlag.set(true)
+                            ProcessingService.update(context, "正在取消…")
+                        }
                     }
                 )
                 Screen.Result -> ResultScreen(
@@ -744,6 +830,7 @@ fun LanChongApp() {
                     cropApplied = cropApplied,
                     cropAreaRatio = cropAreaRatio,
                     cropNote = cropNote,
+                    exportCapped = resultExportCapped,
                     onRerunNoCrop = {
                         pickedUri?.let { startRetouch(it, forceNoCrop = true) }
                     },
@@ -759,9 +846,10 @@ fun LanChongApp() {
                     },
                     saving = saving,
                     onSave = {
-                        if (resultBitmap != null && !saving) {
+                        if (resultBitmap != null && !saving && tryBeginJob("导出")) {
                             saving = true
                             scope.launch {
+                              try {
                                 // 保存按导出档重新烘焙 LUT 套图（失败回退预览图并提示）
                                 var exportBmp: Bitmap? = null
                                 var rebaked = false
@@ -769,6 +857,12 @@ fun LanChongApp() {
                                 try {
                                     val (bmp, isNew) = renderExportBitmap()
                                     exportBmp = bmp; rebaked = isNew
+                                } catch (e: OutOfMemoryError) {
+                                    saving = false
+                                    toast = ErrorPolicy.present(
+                                        ErrorPolicy.ErrorKind.OutOfMemory
+                                    ).message
+                                    return@launch
                                 } catch (e: Exception) {
                                     exportBmp = resultBitmap; exportFailed = true
                                 }
@@ -784,12 +878,22 @@ fun LanChongApp() {
                                     screen = Screen.Saved
                                     if (exportFailed) {
                                         toast = "导出档渲染失败，已按预览精度保存"
+                                    } else if (resultExportCapped) {
+                                        toast = "原图长边超过 16384，已等比缩小到长边 16384 保存"
                                     } else if (resultExportAsPng) {
                                         toast = "已按 PNG 保存（保留透明通道）"
                                     }
                                 } else {
                                     toast = "保存失败，请重试"
                                 }
+                              } catch (e: OutOfMemoryError) {
+                                saving = false
+                                toast = ErrorPolicy.present(
+                                    ErrorPolicy.ErrorKind.OutOfMemory
+                                ).message
+                              } finally {
+                                endJob()
+                              }
                             }
                         }
                     },
@@ -1430,6 +1534,7 @@ private fun ResultScreen(
     cropApplied: Boolean,
     cropAreaRatio: Float?,
     cropNote: String?,
+    exportCapped: Boolean = false,
     onRerunNoCrop: () -> Unit,
     onImageClick: () -> Unit,
     onCopy: () -> Unit,
@@ -1454,6 +1559,13 @@ private fun ResultScreen(
     if (timingsText.isNotBlank()) {
         Spacer(Modifier.height(4.dp))
         Text("耗时：$timingsText", color = Muted, fontSize = 12.sp)
+    }
+    if (exportCapped) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "原图长边超过 16384，导出已等比缩小到长边 16384。",
+            color = Muted, fontSize = 12.sp
+        )
     }
     // 智能构图标注：保留比例 / 未导入 / 失败原因（开关关时不显示）
     if (cropApplied && cropAreaRatio != null) {

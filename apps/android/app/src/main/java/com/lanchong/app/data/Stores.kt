@@ -31,6 +31,15 @@ object ImageStore {
         private set
 
     /**
+     * 最近一次 loadPreview 是否因长边超 maxDim 被缩小（规格：超 16384
+     * 不静默缩小，流水线读此标志进 Result 告知用户）。与 lastLoadNote
+     * 同为单值状态，流水线在调用后立即读取。
+     */
+    @Volatile
+    var lastLoadCapped: Boolean = false
+        private set
+
+    /**
      * 解码预览图：最长边不超过 maxDim，自然比例不拉伸。失败返回 null。
      * RAW（按文件头魔数判定，见 RawDeveloper）先走 LibRaw 显影，
      * 显影失败回退下方 BitmapFactory 内嵌预览原路径并标注；
@@ -44,6 +53,7 @@ object ImageStore {
             val developed = RawDeveloper.develop(context, uri, maxDim, fullSize)
             if (developed != null) {
                 lastLoadNote = if (fullSize) "RAW 显影（LibRaw 全尺寸）" else "RAW 显影（LibRaw 半尺寸预览）"
+                lastLoadCapped = RawDeveloper.lastDevelopCapped
                 return developed
             }
             lastLoadNote = "RAW 显影失败，基于内嵌预览图"
@@ -55,13 +65,15 @@ object ImageStore {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        lastLoadCapped = ExportSizePolicy.cappedSize(
+            bounds.outWidth, bounds.outHeight, maxDim
+        ).capped
         // 采样只作内存保护：fullSize（调色/导出）不做 2 的幂次减半，
         // 全尺寸解码后由下方 smoothScale 平滑缩到 maxDim 上限，避免
         // 长边 8191 全尺寸、8192 突然减半的悬崖。预览路径同理平滑缩放。
-        var sample = 1
-        if (!fullSize) {
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDim) sample *= 2
-        }
+        val sample = if (fullSize) 1 else ExportSizePolicy.sampleSize(
+            bounds.outWidth, bounds.outHeight, maxDim
+        )
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = resolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
@@ -89,14 +101,15 @@ object ImageStore {
         return smoothScaleDown(oriented, maxDim)
     }
 
-    /** 平滑等比缩到长边不超过 maxDim（maxDim<=0 不缩）；已不超限原样返回。 */
+    /**
+     * 平滑等比缩到长边不超过 maxDim（maxDim<=0 不缩）；已不超限原样返回。
+     * 尺寸计算走 ExportSizePolicy（全仓唯一取整规则：长边恰为 maxDim、
+     * 短边四舍五入），本函数只负责 Bitmap 缩放与回收。
+     */
     fun smoothScaleDown(bitmap: Bitmap, maxDim: Int): Bitmap {
-        val longEdge = maxOf(bitmap.width, bitmap.height)
-        if (maxDim <= 0 || longEdge <= maxDim) return bitmap
-        val scale = maxDim.toFloat() / longEdge
-        val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
-        val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val target = ExportSizePolicy.cappedSize(bitmap.width, bitmap.height, maxDim)
+        if (!target.capped) return bitmap
+        val scaled = Bitmap.createScaledBitmap(bitmap, target.width, target.height, true)
         if (scaled !== bitmap) bitmap.recycle()
         return scaled
     }
@@ -107,7 +120,7 @@ object ImageStore {
         val row = IntArray(bitmap.width)
         for (y in 0 until bitmap.height) {
             bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
-            for (p in row) if ((p ushr 24) < 0xFF) return true
+            if (ExportSizePolicy.hasTransparentArgb(row)) return true
         }
         return false
     }

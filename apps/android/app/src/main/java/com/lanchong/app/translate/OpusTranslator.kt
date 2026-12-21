@@ -80,6 +80,8 @@ object OpusTranslator {
             val f = File(dir, it); "${f.length()}:${f.lastModified()}"
         }
         engine?.let { if (it.key == key) return it }
+        // 换 key（模型文件变了）：先关旧引擎再建新，不双驻留泄漏 session
+        release()
         val env = OrtEnvironment.getEnvironment()
         val options = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(4)
@@ -92,8 +94,13 @@ object OpusTranslator {
             addConfigEntry("session.intra_op.allow_spinning", "0")
             addConfigEntry("session.inter_op.allow_spinning", "0")
         }
-        val encoder = env.createSession(File(dir, ENCODER).absolutePath, options)
-        val decoder = env.createSession(File(dir, DECODER).absolutePath, options)
+        // 部分加载失败（decoder/vocab/spm 任一抛错）必须关已建 session，
+        // 否则权重损坏时每次重试都泄漏一个 encoder session 占内存。
+        var encoder: OrtSession? = null
+        var decoder: OrtSession? = null
+        try {
+        encoder = env.createSession(File(dir, ENCODER).absolutePath, options)
+        decoder = env.createSession(File(dir, DECODER).absolutePath, options)
         val vocabJson = JSONObject(File(dir, VOCAB).readText())
         val pieceToId = HashMap<String, Long>(vocabJson.length() * 2)
         val idToPiece = arrayOfNulls<String>(vocabJson.length() + 2)
@@ -105,16 +112,28 @@ object OpusTranslator {
             if (id >= 0 && id < idToPiece.size) idToPiece[id.toInt()] = piece
         }
         val tokenizer = SpmTokenizer(File(dir, SOURCE_SPM).readBytes())
-        val created = Engine(key, env, encoder, decoder, tokenizer, idToPiece, pieceToId)
+        val created = Engine(key, env, encoder!!, decoder!!, tokenizer, idToPiece, pieceToId)
         engine = created
         return created
+        } catch (t: Throwable) {
+            runCatching { encoder?.close() }
+            runCatching { decoder?.close() }
+            engine = null
+            throw t
+        }
     }
 
     /**
      * 翻译单句/短段英文为中文。阻塞执行，须在后台线程调用。
      * 失败抛异常由上层走「翻译失败+重试」，不返回半成品。
      */
-    fun translateSentence(dir: File, english: String, isCancelled: () -> Boolean): String {
+    fun translateSentence(dir: File, english: String, isCancelled: () -> Boolean): String =
+        // 与 load/release 同一把锁：不许边译边关 session（use-after-free）
+        synchronized(this) { translateSentenceLocked(dir, english, isCancelled) }
+
+    private fun translateSentenceLocked(
+        dir: File, english: String, isCancelled: () -> Boolean
+    ): String {
         val e = load(dir)
         val pieces = e.tokenizer.encode(english)
         val ids = LongArray(pieces.size + 2)
