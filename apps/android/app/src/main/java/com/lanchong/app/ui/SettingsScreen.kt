@@ -116,12 +116,10 @@ internal fun SettingsScreen(
 
     // retouchReady 由调用方走就绪唯一入口查清单传入（审计 P1-6），
     // 不再拿 missing.isEmpty() 当就绪绕过清单。
-    AnimatedContent(
-        targetState = page,
-        transitionSpec = {
-            PageTransition.transform(targetState != SettingsPage.Root)
-        },
-        label = "settingsTransition"
+    PageHost(
+        target = page,
+        order = { if (it == SettingsPage.Root) 0 else 1 },
+        background = LocalPalette.current.bg
     ) { current ->
         // 不透明背景+裁剪：转场时旧页文字不透出重叠（残影修复）
         Column(
