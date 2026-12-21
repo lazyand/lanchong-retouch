@@ -683,6 +683,8 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
         }
     }
     Spacer(Modifier.height(12.dp))
+    UpdateCard()
+    Spacer(Modifier.height(12.dp))
     Text(
         "懒虫调色 v${BuildConfig.VERSION_NAME} · Apache-2.0 开源 · 照片与调色全程本地处理，不出手机；" +
             "联网仅用于你在「模型管理」里主动下载权重包。权重存放在应用目录，卸载应用会一并删除。\n" +
@@ -723,6 +725,93 @@ private fun LutSizeRow(label: String, selected: Int, onSelect: (Int) -> Unit) {
                         fontSize = 13.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                     )
+                }
+            }
+        }
+    }
+}
+
+/** 应用内更新卡片（规格第 13 节）：仅点击检查/下载时联网，不自动检查。 */
+@Composable
+private fun UpdateCard() {
+    val ctx = LocalContext.current
+    val state by com.lanchong.app.data.AppUpdater.state.collectAsState()
+    CardBox {
+        Column {
+            Text("检查更新", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "当前版本 v${BuildConfig.VERSION_NAME}。点检查才会联网查 GitHub 最新版，" +
+                    "不自动检查、不后台推送。",
+                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            when (val s = state) {
+                is com.lanchong.app.data.AppUpdater.State.Idle ->
+                    PrimaryButton("检查更新") { com.lanchong.app.data.AppUpdater.check() }
+                is com.lanchong.app.data.AppUpdater.State.Checking ->
+                    PrimaryButton("正在检查…", enabled = false) {}
+                is com.lanchong.app.data.AppUpdater.State.UpToDate -> {
+                    Text("已是最新版本。", color = Muted, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton("再次检查") { com.lanchong.app.data.AppUpdater.check() }
+                }
+                is com.lanchong.app.data.AppUpdater.State.Available -> {
+                    Text(
+                        "发现新版 v${s.version}（${ModelStore.formatSize(s.asset.sizeBytes)}）",
+                        color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium
+                    )
+                    if (s.notes.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(s.notes.take(600), color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    PrimaryButton("下载更新") { com.lanchong.app.data.AppUpdater.download(ctx) }
+                }
+                is com.lanchong.app.data.AppUpdater.State.Downloading -> {
+                    LinearProgressIndicator(
+                        progress = {
+                            if (s.total > 0) (s.downloaded.toFloat() / s.total).coerceIn(0f, 1f) else 0f
+                        },
+                        modifier = Modifier.fillMaxWidth().height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = Primary, trackColor = SegBg
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "下载中 ${ModelStore.formatSize(s.downloaded)} / ${ModelStore.formatSize(s.total)}",
+                        color = Muted, fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton("取消下载") { com.lanchong.app.data.AppUpdater.cancelDownload() }
+                }
+                is com.lanchong.app.data.AppUpdater.State.Downloaded -> {
+                    Text("v${s.version} 已下载，点安装调系统安装器覆盖升级，权重与设置保留。",
+                        color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+                    Spacer(Modifier.height(10.dp))
+                    PrimaryButton("安装更新") {
+                        if (!com.lanchong.app.data.AppUpdater.install(ctx, s.file)) {
+                            com.lanchong.app.data.AppUpdater.openInstallPermissionSettings(ctx)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton("未授权？去设置允许安装") {
+                        com.lanchong.app.data.AppUpdater.openInstallPermissionSettings(ctx)
+                    }
+                }
+                is com.lanchong.app.data.AppUpdater.State.Failed -> {
+                    val (msg, action) = com.lanchong.app.data.UpdatePolicy.errorText(s.error)
+                    Text(msg, color = AmberInk, fontSize = 13.sp, lineHeight = 19.sp)
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton(action) {
+                        when (s.error) {
+                            com.lanchong.app.data.UpdatePolicy.UpdateError.NoApkAsset ->
+                                com.lanchong.app.data.AppUpdater.openReleasesPage(ctx)
+                            com.lanchong.app.data.UpdatePolicy.UpdateError.InstallDenied ->
+                                com.lanchong.app.data.AppUpdater.openInstallPermissionSettings(ctx)
+                            else -> com.lanchong.app.data.AppUpdater.check()
+                        }
+                    }
                 }
             }
         }
