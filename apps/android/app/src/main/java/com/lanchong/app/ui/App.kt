@@ -1345,6 +1345,7 @@ internal fun CardBox(
     modifier: Modifier = Modifier,
     bg: Color? = null,
     borderColor: Color = Line,
+    contentPadding: androidx.compose.ui.unit.Dp = 18.dp,
     content: @Composable () -> Unit
 ) {
     val palette = LocalPalette.current
@@ -1354,7 +1355,7 @@ internal fun CardBox(
             .shadow(2.dp, RoundedCornerShape(28.dp), clip = false)
             .clip(RoundedCornerShape(28.dp))
             .background(bg ?: palette.card)
-            .padding(18.dp)
+            .padding(contentPadding)
     ) { content() }
 }
 
