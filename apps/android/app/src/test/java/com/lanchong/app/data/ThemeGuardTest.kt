@@ -49,4 +49,27 @@ class ThemeGuardTest {
 
     @Test fun `启动稳定后崩溃不应丢主题偏好`() =
         assertFalse(ThemeGuard.shouldResetOnCrash(launchConfirmed = true))
+
+    // ---- prefs 类型损坏（审计 P1-8）----
+    @Test fun `prefs类型损坏抛ClassCast应回退默认值`() {
+        val value = ThemeGuard.safePref<String?>(null) {
+            throw ClassCastException("Integer cannot be cast to String")
+        }
+        assertEquals(null, value)
+        assertEquals(ThemeGuard.FALLBACK, ThemeGuard.normalize(value))
+        assertEquals(-1, ThemeGuard.safePref(-1) {
+            throw ClassCastException("Boolean cannot be cast to Integer")
+        })
+    }
+
+    @Test fun `prefs正常值应原样返回且其他异常不吞`() {
+        assertEquals("dark", ThemeGuard.safePref("light") { "dark" })
+        var propagated = false
+        try {
+            ThemeGuard.safePref("light") { throw IllegalStateException("真bug") }
+        } catch (e: IllegalStateException) {
+            propagated = true
+        }
+        assertTrue(propagated)
+    }
 }
