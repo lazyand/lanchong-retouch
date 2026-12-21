@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 规格第 11 节缺口 1/2 测试：构图异常输出划分 + prompt 分块预算。 */
+/** 规格第 11 节缺口 1/2 测试：构图异常输出划分 + prompt 预算保守化。 */
 class SpecGapPolicyTest {
     @Test fun `标准归一化框应解析`() {
         val b = CropBoxParser.parse("""{"crop":[0.1,0.2,0.8,0.9]}""")!!
@@ -39,14 +39,42 @@ class SpecGapPolicyTest {
         val b = CropBoxParser.parse("""note [0,0,0.1,0.1] {"crop":[0.2,0.2,0.9,0.9]}""")!!
         assertEquals(0.2f, b[0], 0.001f)
     }
-    @Test fun `分块大小划分边界`() {
-        assertEquals(emptyList<Int>(), PromptBudget.chunkSizes(0))
-        assertEquals(listOf(512), PromptBudget.chunkSizes(512))
-        assertEquals(listOf(512, 1), PromptBudget.chunkSizes(513))
-        assertEquals(listOf(512, 378), PromptBudget.chunkSizes(890))
+    @Test fun `参数模式最长prompt应在预算内不误杀`() {
+        // 全部参数 -100 时 JSON 最长（-1.000），实测约 890 token
+        val keys = Modes.LIGHT_PARAMS + Modes.TEMP_PARAMS + Modes.MIXER_PARAMS
+        val prompt = Modes.paramPrompt(keys.associate { it.key to -100f })
+        assertTrue(PromptBudget.withinBudget(prompt))
+        // 估算须覆盖实测 890（保守），又不超指令上限
+        assertTrue(PromptBudget.estimateTokens(prompt) >= 890)
+        assertTrue(PromptBudget.estimateTokens(prompt) <=
+            PromptBudget.INSTRUCTION_TOKEN_LIMIT)
     }
-    @Test fun `参数模式量级指令应在预算内`() =
-        assertTrue(PromptBudget.withinBudget("x".repeat(1500)))
+    @Test fun `自动与风格内置prompt应在预算内`() {
+        assertTrue(PromptBudget.withinBudget(
+            "Now, you are acting as a Retouch Agent. When I provide an image, " +
+                "please state the problems found in the image (from 3 aspects: " +
+                "lighting, global_color, specific color), and give the solution " +
+                "and retouch tokens."))
+        assertTrue(PromptBudget.withinBudget(
+            Modes.stylePrompt("I want a Dreamy Pink style.")))
+    }
+    @Test fun `总位置保证模板加图像加指令加生成不超上下文`() {
+        val prompt = "x".repeat(2000)
+        assertEquals(
+            PromptBudget.TEMPLATE_TOKENS + PromptBudget.IMAGE_TOKENS +
+                PromptBudget.estimateTokens(prompt) +
+                PromptBudget.GENERATION_TOKENS,
+            PromptBudget.totalPositions(prompt))
+        assertTrue(PromptBudget.totalPositions(prompt) <= PromptBudget.CONTEXT_TOKENS)
+        assertFalse(PromptBudget.withinBudget("x".repeat(2100)))
+    }
+    @Test fun `英文估算保守字母两字符一token`() {
+        // 旧估算 3 字符/token 会放行 3000 字母（估 1000），新估算须拦截
+        assertFalse(PromptBudget.withinBudget("x".repeat(3000)))
+        assertTrue(PromptBudget.estimateTokens("hello world") >= 5)
+    }
+    @Test fun `数字标点逐个成token不低估`() =
+        assertEquals(10, PromptBudget.estimateTokens("0123.456,7"))
     @Test fun `超长指令应超预算被拦截`() =
         assertFalse(PromptBudget.withinBudget("x".repeat(10000)))
     @Test fun `中文指令估算不低估`() =
