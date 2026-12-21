@@ -286,36 +286,41 @@ object SettingsStore {
         prefs(context).edit().putString(KEY_THEME, value).apply()
     }
 
-    // ---- 主题防锁死守卫 ----
-    // 非浅色主题启动时先同步落一个「启动未确认」标记，首帧稳定后清除。
-    // 若上次启动标记还在（崩溃/被杀在渲染完成前），本次启动自动回退浅色，
-    // 保证任何主题都不能把用户锁在门外。commit() 同步落盘，崩溃也不丢。
-    private const val KEY_LAUNCH_PENDING = "theme_launch_pending"
+    // ---- 主题防锁死守卫（规格见 ThemeGuard）----
+    // 坏值自愈改写；单次未确认（被杀/强停）不重置，连续两次未确认
+    // （崩溃循环）才回退浅色；崩溃兜底仅限启动未确认期。
+    private const val KEY_LAUNCH_PENDING = "theme_launch_pending" // 旧版布尔标记，迁移用
+    private const val KEY_LAUNCH_UNCONFIRMED = "theme_launch_unconfirmed"
 
-    /** 返回 true 表示上次启动未确认、已回退浅色。MainActivity.onCreate 最早期调用。 */
+    @Volatile private var launchConfirmed = false
+
+    /** MainActivity.onCreate 最早期调用。返回 true 表示已回退/自愈为浅色。 */
     fun beginLaunchGuard(context: Context): Boolean {
         val p = prefs(context)
-        val pending = p.getBoolean(KEY_LAUNCH_PENDING, false)
-        if (pending) {
-            p.edit().putString(KEY_THEME, "light")
-                .putBoolean(KEY_LAUNCH_PENDING, false).commit()
-            return true
-        }
-        if (theme(context) != "light") {
-            p.edit().putBoolean(KEY_LAUNCH_PENDING, true).commit()
-        }
-        return false
+        val raw = p.getString(KEY_THEME, null)
+        // 旧版布尔标记迁移为计数 1
+        var unconfirmed = p.getInt(KEY_LAUNCH_UNCONFIRMED, -1)
+        if (unconfirmed < 0) unconfirmed = if (p.getBoolean(KEY_LAUNCH_PENDING, false)) 1 else 0
+        val (action, nextCount) = ThemeGuard.decideLaunch(raw, unconfirmed)
+        val e = p.edit().remove(KEY_LAUNCH_PENDING)
+            .putInt(KEY_LAUNCH_UNCONFIRMED, nextCount)
+        if (action != ThemeGuard.LaunchAction.KEEP) e.putString(KEY_THEME, ThemeGuard.FALLBACK)
+        e.commit()
+        launchConfirmed = action != ThemeGuard.LaunchAction.KEEP || raw == ThemeGuard.FALLBACK
+        return action != ThemeGuard.LaunchAction.KEEP
     }
 
     fun markLaunchOk(context: Context) {
-        prefs(context).edit().putBoolean(KEY_LAUNCH_PENDING, false).apply()
+        launchConfirmed = true
+        prefs(context).edit().putInt(KEY_LAUNCH_UNCONFIRMED, 0).apply()
     }
 
-    /** 崩溃兜底：未捕获异常时同步把主题重置浅色，下次启动必能进。 */
+    /** 崩溃兜底：仅启动未确认期重置主题；稳定后崩溃不丢偏好。 */
     fun resetThemeOnCrash(context: Context) {
+        if (!ThemeGuard.shouldResetOnCrash(launchConfirmed)) return
         runCatching {
-            prefs(context).edit().putString(KEY_THEME, "light")
-                .putBoolean(KEY_LAUNCH_PENDING, false).commit()
+            prefs(context).edit().putString(KEY_THEME, ThemeGuard.FALLBACK)
+                .putInt(KEY_LAUNCH_UNCONFIRMED, 0).commit()
         }
     }
 
