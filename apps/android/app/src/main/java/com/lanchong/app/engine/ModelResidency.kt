@@ -20,7 +20,6 @@ class ModelResidency(private val budgetUnits: Int) {
 
     private var generation = 0L
     private var resident: Token? = null
-    private var residentUnits = 0
 
     @Synchronized
     fun acquire(model: String, units: Int): Decision {
@@ -33,7 +32,6 @@ class ModelResidency(private val budgetUnits: Int) {
         }
         val token = Token(model, ++generation)
         resident = token
-        residentUnits = units
         return Decision.Granted(token)
     }
 
@@ -42,18 +40,8 @@ class ModelResidency(private val budgetUnits: Int) {
     fun release(token: Token): Boolean {
         if (resident != token) return false
         resident = null
-        residentUnits = 0
         return true
     }
-
-    @Synchronized
-    fun residentModel(): String? = resident?.model
-
-    @Synchronized
-    fun residentUnits(): Int = residentUnits
-
-    @Synchronized
-    fun isIdle(): Boolean = resident == null
 }
 
 /**
