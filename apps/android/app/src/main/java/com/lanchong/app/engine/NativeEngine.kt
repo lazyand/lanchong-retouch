@@ -7,10 +7,27 @@ package com.lanchong.app.engine
  */
 object NativeEngine {
 
+    /**
+     * 加载失败原因（审计 P1-5）：.so 缺失/架构不符/损坏时 loadLibrary
+     * 抛 UnsatisfiedLinkError（Error 不是 Exception），旧实现 init 里
+     * 直接抛，首次触碰本对象即闪退且无中文出口。现在接住记录，
+     * [isLoaded] 为 false 时调用方走中文错误呈现，绝不调 external
+     * 方法（调了仍会抛 UnsatisfiedLinkError）。
+     */
+    @Volatile
+    var loadError: String? = null
+        private set
+
+    val isLoaded: Boolean get() = loadError == null
+
     init {
-        System.loadLibrary("c++_shared")
-        System.loadLibrary("MNN")
-        System.loadLibrary("lanchong_jni")
+        try {
+            System.loadLibrary("c++_shared")
+            System.loadLibrary("MNN")
+            System.loadLibrary("lanchong_jni")
+        } catch (t: Throwable) {
+            loadError = "${t.javaClass.simpleName}: ${t.message ?: "未知原因"}"
+        }
     }
 
     /** LLM 流式生成回调（在调用线程回调）。 */
