@@ -20,7 +20,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -94,12 +93,18 @@ import com.lanchong.app.engine.Modes
 import com.lanchong.app.engine.RetouchCancelled
 import com.lanchong.app.engine.RetouchPipeline
 import com.lanchong.app.engine.ErrorPolicy
+import com.lanchong.app.engine.PromptBudget
+import com.lanchong.app.engine.RetouchException
+import com.lanchong.app.service.GlobalJobGate
 import com.lanchong.app.service.ProcessingService
 import com.lanchong.app.service.TaskStateHolder
 import com.lanchong.app.service.TaskStateMachine
 import com.lanchong.app.translate.AnalysisTranslator
 import com.lanchong.app.translate.TranslateCancelled
+import com.lanchong.app.translate.TranslateException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -158,9 +163,10 @@ fun LanChongApp() {
     // 源图长边超 16384 已等比缩小（结果页小字告知，不静默缩小）
     var resultExportCapped by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
-    // 全局 job 互斥（规格「模型调度」）：开始调色/重试翻译/导出重烘
-    // 任一在跑时拒绝新任务，防止双模型并发驻留。
-    val jobBusy = remember { AtomicBoolean(false) }
+    // 全局 job 互斥（规格「模型调度」+审计 P1-2）：调色/翻译/导出与
+    // 权重下载/导入/删除共用进程级 GlobalJobGate，任一在跑时拒绝
+    // 新任务，防双模型并发驻留与推理途中权重被替换成混版。门不随
+    // Activity 重建丢失（旧 remember 状态重建后会误判无任务）。
     var jobName by remember { mutableStateOf("") }
     // 任务状态机（规格「后台保活」）：取消/完成判定走合法迁移。
     // 状态存 holder（remember 的同一实例），协程闭包捕获 holder 而非
@@ -169,16 +175,17 @@ fun LanChongApp() {
     fun applyTaskEvent(event: TaskStateMachine.Event): Boolean =
         taskStateHolder.apply(event)
     fun tryBeginJob(name: String): Boolean {
-        if (!jobBusy.compareAndSet(false, true)) {
-            toast = "已有任务进行中（$jobName），请等它完成再试"
+        if (!GlobalJobGate.gate.tryAcquire(name)) {
+            val holder = GlobalJobGate.gate.currentHolder() ?: jobName
+            toast = "已有任务进行中（$holder），请等它完成再试"
             return false
         }
         jobName = name
         return true
     }
-    fun endJob() {
-        jobName = ""
-        jobBusy.set(false)
+    fun endJob(name: String) {
+        if (name.isNotEmpty()) GlobalJobGate.gate.release(name)
+        if (jobName == name) jobName = ""
     }
     var analysisEn by remember { mutableStateOf("") }
     var analysisZh by remember { mutableStateOf("") }
@@ -192,6 +199,10 @@ fun LanChongApp() {
     // 计时起始时间戳（elapsedRealtime）：显示值=时间戳差，进程被冻结恢复后仍是真实耗时
     var analyzeStartElapsed by remember { mutableLongStateOf(0L) }
     var errorMsg by remember { mutableStateOf("") }
+    // 失败页出口动作（ErrorPolicy.ExitAction 接入渲染，审计 P1-5）
+    var errorAction by remember {
+        mutableStateOf(ErrorPolicy.ExitAction.Retry)
+    }
     var cancelling by remember { mutableStateOf(false) }
     val cancelFlag = remember { AtomicBoolean(false) }
     var savedUri by remember { mutableStateOf<Uri?>(null) }
@@ -207,11 +218,16 @@ fun LanChongApp() {
     var modelsVersion by remember { mutableIntStateOf(0) }
     var modelFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var missing by remember { mutableStateOf<List<Triple<String, String, Long>>>(emptyList()) }
+    // 调色包就绪走唯一入口查清单（审计 P1-6），missing 只作展示明细
+    var retouchReady by remember { mutableStateOf(false) }
+    var retouchIncompatible by remember { mutableStateOf(false) }
 
     LaunchedEffect(screen, modelsVersion) {
         withContext(Dispatchers.IO) {
             modelFiles = ModelStore.listModels(context)
             missing = ModelStore.missingFiles(context)
+            retouchReady = ModelStore.packReady(context, "retouch")
+            retouchIncompatible = ModelStore.manifestIncompatible(context, "retouch")
         }
     }
     LaunchedEffect(toast) {
@@ -252,6 +268,27 @@ fun LanChongApp() {
         notifPermAnswered++
     }
     fun startRetouchInternal(uri: Uri, forceNoCrop: Boolean = false) {
+        // 指令先拼好并做预算检查（审计 P1-7）：超长在占互斥门/启
+        // 前台服务/视觉推理之前就拦下，中文提示不白等。
+        val prompt = when (mode) {
+            Modes.Mode.Style -> {
+                val instruction = if (styleCustom.isNotBlank()) {
+                    Modes.convertStyleInput(styleCustom)
+                } else {
+                    val en = Modes.STYLE_TAGS
+                        .firstOrNull { it.first == styleTagZh }?.second
+                        ?: "Dreamy Pink"
+                    Modes.styleInstructionForTag(en)
+                }
+                Modes.stylePrompt(instruction)
+            }
+            Modes.Mode.Param -> Modes.paramPrompt(paramValues)
+            else -> SettingsStore.prompt(context)
+        }
+        if (!PromptBudget.withinBudget(prompt)) {
+            toast = "指令太长（估算超过模型上下文预算），请缩短自定义指令后重试"
+            return
+        }
         if (!tryBeginJob("调色")) return
         applyTaskEvent(TaskStateMachine.Event.Start)
         val cropEnabled = smartCrop && !forceNoCrop
@@ -280,24 +317,10 @@ fun LanChongApp() {
         if (fgsToken == null) {
             toast = "后台保活启动失败，切后台可能被暂停，请尽量留在前台等待"
         }
+        val appContext = context.applicationContext
         scope.launch(Dispatchers.Default) {
             var finishedOk = false
             try {
-                val prompt = when (mode) {
-                    Modes.Mode.Style -> {
-                        val instruction = if (styleCustom.isNotBlank()) {
-                            Modes.convertStyleInput(styleCustom)
-                        } else {
-                            val en = Modes.STYLE_TAGS
-                                .firstOrNull { it.first == styleTagZh }?.second
-                                ?: "Dreamy Pink"
-                            Modes.styleInstructionForTag(en)
-                        }
-                        Modes.stylePrompt(instruction)
-                    }
-                    Modes.Mode.Param -> Modes.paramPrompt(paramValues)
-                    else -> SettingsStore.prompt(context)
-                }
                 val result = RetouchPipeline.run(
                     context = context,
                     uri = uri,
@@ -377,29 +400,58 @@ fun LanChongApp() {
                 withContext(Dispatchers.Main) {
                     applyTaskEvent(TaskStateMachine.Event.Fail)
                     cancelling = false
-                    errorMsg = ErrorPolicy.displayText(ErrorPolicy.present(
+                    val p = ErrorPolicy.present(
                         ErrorPolicy.Stage.Render, e.javaClass.name, e.message
-                    ))
+                    )
+                    errorMsg = ErrorPolicy.displayText(p)
+                    errorAction = p.action
                     screen = Screen.Failed
                 }
             } catch (e: Exception) {
+                // 普通异常一律走 ErrorPolicy（审计 P1-5）：流水线已带
+                // Presentation 的直接用，其余分类后中文文案+出口，
+                // 不把英文/native 原文当主文案甩给用户。
                 withContext(Dispatchers.Main) {
                     applyTaskEvent(TaskStateMachine.Event.Fail)
                     cancelling = false
-                    errorMsg = e.message ?: "调色失败，请重试"
+                    val p = (e as? RetouchException)?.presentation
+                        ?: ErrorPolicy.present(
+                            ErrorPolicy.Stage.Analysis, e.javaClass.name, e.message
+                        )
+                    errorMsg = ErrorPolicy.displayText(p)
+                    errorAction = p.action
+                    screen = Screen.Failed
+                }
+            } catch (e: Throwable) {
+                // UnsatisfiedLinkError 等 Error 也不闪退
+                withContext(Dispatchers.Main) {
+                    applyTaskEvent(TaskStateMachine.Event.Fail)
+                    cancelling = false
+                    val p = ErrorPolicy.present(
+                        ErrorPolicy.Stage.Analysis, e.javaClass.name, e.message
+                    )
+                    errorMsg = ErrorPolicy.displayText(p)
+                    errorAction = p.action
                     screen = Screen.Failed
                 }
             } finally {
-                withContext(Dispatchers.Main) {
-                    if (finishedOk) applyTaskEvent(TaskStateMachine.Event.Complete)
+                // Activity 重建会取消 rememberCoroutineScope：finally 里
+                // 普通 withContext(Main) 会抛 CancellationException，
+                // 后面的停服务/放 token 永不执行，FGS+WakeLock 泄漏
+                // （审计 P1-1）。NonCancellable 保证收尾必达，token
+                // 必释放、互斥门必放。
+                try {
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        if (finishedOk) applyTaskEvent(TaskStateMachine.Event.Complete)
+                    }
+                } finally {
+                    ProcessingService.stop(
+                        appContext,
+                        if (finishedOk) "调色完成，点开查看结果" else null,
+                        fgsToken
+                    )
+                    endJob("调色")
                 }
-                // 成功发完成通知（切后台时能知道好了），失败/取消直接停不常驻
-                ProcessingService.stop(
-                    context,
-                    if (finishedOk) "调色完成，点开查看结果" else null,
-                    fgsToken
-                )
-                endJob()
             }
         }
     }
@@ -438,6 +490,7 @@ fun LanChongApp() {
         if (fgsToken == null) {
             toast = "后台保活启动失败，切后台可能被暂停，请尽量留在前台等待"
         }
+        val appContext = context.applicationContext
         scope.launch(Dispatchers.Default) {
             var finishedOk = false
             try {
@@ -456,23 +509,34 @@ fun LanChongApp() {
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
                     translateFailed = true
-                    translateError = t.message ?: ""
+                    // 翻译器自带中文原因直接用，其余走 ErrorPolicy 中文文案
+                    translateError = if (t is TranslateException) {
+                        t.message ?: ""
+                    } else {
+                        ErrorPolicy.present(
+                            ErrorPolicy.Stage.Translate, t.javaClass.name, t.message
+                        ).message
+                    }
                     translating = false
                     toast = "翻译仍失败，可导入专用翻译模型或在设置关闭翻译看英文"
                 }
             } finally {
-                withContext(Dispatchers.Main) {
-                    applyTaskEvent(
-                        if (finishedOk) TaskStateMachine.Event.Complete
-                        else TaskStateMachine.Event.Fail
+                // 同调色：NonCancellable 保证停服务/放 token/放门必达
+                try {
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        applyTaskEvent(
+                            if (finishedOk) TaskStateMachine.Event.Complete
+                            else TaskStateMachine.Event.Fail
+                        )
+                    }
+                } finally {
+                    ProcessingService.stop(
+                        appContext,
+                        if (finishedOk) "翻译完成，点开查看" else null,
+                        fgsToken
                     )
+                    endJob("翻译")
                 }
-                ProcessingService.stop(
-                    context,
-                    if (finishedOk) "翻译完成，点开查看" else null,
-                    fgsToken
-                )
-                endJob()
             }
         }
     }
@@ -509,8 +573,13 @@ fun LanChongApp() {
             launchPicker()
             return
         }
-        if (missing.isNotEmpty()) {
-            toast = "权重不完整，先导入权重包"
+        // 就绪唯一入口查清单（审计 P1-6）：文件齐全但清单不兼容也不放行
+        if (!ModelStore.packReady(context, "retouch")) {
+            toast = if (ModelStore.manifestIncompatible(context, "retouch")) {
+                "权重版本不兼容，请删除调色包后重新下载或导入"
+            } else {
+                "权重不完整，先导入权重包"
+            }
             screen = Screen.Settings
             return
         }
@@ -531,58 +600,85 @@ fun LanChongApp() {
     val importFile = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null && !importing) {
+        // 导入占统一互斥门（审计 P1-2）：调色/下载/删除进行中拒绝导入，
+        // 防推理途中权重被替换成混版。
+        if (uri != null && !importing && tryBeginJob("导入权重")) {
             importing = true
             val mode = importMode
             scope.launch {
-                val message = withContext(Dispatchers.IO) {
-                    if (mode == 3) {
-                        val imported = ModelStore.importFrameliteZip(context, uri)
-                        when {
-                            ModelStore.frameliteReady(context) ->
-                                "构图模型导入完成，下次选图先智能构图再调色"
-                            imported.isEmpty() ->
-                                "构图模型导入失败：zip 里没有找到 FrameLite 模型文件"
-                            else ->
-                                "已导入 ${imported.size} 个文件，构图模型不完整（需语言+视觉两件套），请重新导入完整 zip"
-                        }
-                    } else if (mode == 2) {
-                        val name = ModelStore.displayName(context, uri)
-                        if (name.endsWith(".zip", true)) {
-                            val imported = ModelStore.importOpusTranslateZip(context, uri)
+                try {
+                    val message = withContext(Dispatchers.IO) {
+                        if (mode == 3) {
+                            val result = ModelStore.importFrameliteZip(context, uri)
                             when {
-                                ModelStore.opusTranslateReady(context) ->
-                                    "OPUS-MT 翻译包导入完成，整段翻译约数秒，下次调色生效"
-                                imported.isEmpty() ->
-                                    "翻译包导入失败：zip 里没有找到 OPUS-MT 模型文件"
+                                result.error != null -> result.error
+                                ModelStore.packReady(context, "framelite") ->
+                                    "构图模型导入完成，下次选图先智能构图再调色"
+                                result.imported.isEmpty() ->
+                                    "构图模型导入失败：zip 里没有找到 FrameLite 模型文件"
                                 else ->
-                                    "已导入 ${imported.size} 个文件，翻译包不完整，请重新导入完整 zip"
+                                    "已导入 ${result.imported.size} 个文件，构图模型不完整（需语言+视觉两件套），请重新导入完整 zip"
+                            }
+                        } else if (mode == 2) {
+                            val name = ModelStore.displayName(context, uri)
+                            if (name.endsWith(".zip", true)) {
+                                val result = ModelStore.importOpusTranslateZip(context, uri)
+                                when {
+                                    result.error != null -> result.error
+                                    ModelStore.packReady(context, "translate") ->
+                                        "OPUS-MT 翻译包导入完成，整段翻译约数秒，下次调色生效"
+                                    result.imported.isEmpty() ->
+                                        "翻译包导入失败：zip 里没有找到 OPUS-MT 模型文件"
+                                    else ->
+                                        "已导入 ${result.imported.size} 个文件，翻译包不完整，请重新导入完整 zip"
+                                }
+                            } else {
+                                val file = ModelStore.importTranslateModel(context, uri)
+                                if (file != null) {
+                                    "旧版翻译模型导入完成（${ModelStore.formatSize(file.length())}），下次调色生效"
+                                } else {
+                                    "翻译模型导入失败：请选择 OPUS-MT 翻译包 .zip（或旧版 .gguf）"
+                                }
+                            }
+                        } else if (mode == 0) {
+                            val result = ModelStore.importWeightsZip(context, uri)
+                            val stillMissing = ModelStore.missingFiles(context)
+                            when {
+                                result.error != null -> result.error
+                                result.imported.isEmpty() ->
+                                    "导入失败：zip 里没有找到 .mnn/.gguf 权重文件"
+                                ModelStore.packReady(context, "retouch") ->
+                                    "权重包导入完成，全部就绪"
+                                stillMissing.isEmpty() ->
+                                    "已导入 ${result.imported.size} 个文件，但权重版本不兼容，请删除调色包后重新下载或导入"
+                                else ->
+                                    "已导入 ${result.imported.size} 个文件，还缺 ${stillMissing.size} 个"
                             }
                         } else {
-                            val file = ModelStore.importTranslateModel(context, uri)
+                            val file = ModelStore.importModel(context, uri)
                             if (file != null) {
-                                "旧版翻译模型导入完成（${ModelStore.formatSize(file.length())}），下次调色生效"
+                                "已导入 ${file.name}（${ModelStore.formatSize(file.length())}）"
                             } else {
-                                "翻译模型导入失败：请选择 OPUS-MT 翻译包 .zip（或旧版 .gguf）"
+                                "导入失败，请换一个文件重试"
                             }
                         }
-                    } else if (mode == 0) {
-                        val imported = ModelStore.importWeightsZip(context, uri)
-                        val stillMissing = ModelStore.missingFiles(context)
-                        when {
-                            imported.isEmpty() -> "导入失败：zip 里没有找到 .mnn/.gguf 权重文件"
-                            stillMissing.isEmpty() -> "权重包导入完成，全部就绪"
-                            else -> "已导入 ${imported.size} 个文件，还缺 ${stillMissing.size} 个"
-                        }
-                    } else {
-                        val file = ModelStore.importModel(context, uri)
-                        if (file != null) "已导入 ${file.name}（${ModelStore.formatSize(file.length())}）"
-                        else "导入失败，请换一个文件重试"
                     }
+                    toast = message
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    toast = ErrorPolicy.present(ErrorPolicy.ErrorKind.OutOfMemory).message
+                } catch (e: Exception) {
+                    // 损坏 zip 等异常全接住（审计 P1-3）：中文文案，不闪退
+                    toast = "导入失败：文件损坏或无法读取，原有模型未改动，" +
+                        "请确认是完整的权重包后重试"
+                } finally {
+                    // importing 必复位、互斥门必放（旧实现异常时 importing
+                    // 永远 true，导入按钮永久禁用）
+                    importing = false
+                    modelsVersion++
+                    endJob("导入权重")
                 }
-                importing = false
-                modelsVersion++
-                toast = message
             }
         }
     }
@@ -736,7 +832,7 @@ fun LanChongApp() {
                                 ErrorPolicy.ErrorKind.OutOfMemory
                             ).message
                           } finally {
-                            endJob()
+                            endJob("导出")
                           }
                         }
                     }
@@ -773,6 +869,8 @@ fun LanChongApp() {
             when (currentScreen) {
                 Screen.Home -> HomeScreen(
                     missing = missing,
+                    retouchReady = retouchReady,
+                    retouchIncompatible = retouchIncompatible,
                     hasPhoto = pickedUri != null,
                     preview = preview,
                     previewFailed = previewFailed,
@@ -780,7 +878,7 @@ fun LanChongApp() {
                     smartCropHint = remember(modelsVersion, smartCrop) {
                         when {
                             !smartCrop -> "智能构图：关（直接调色，可在设置打开）"
-                            ModelStore.frameliteReady(context) ->
+                            ModelStore.packReady(context, "framelite") ->
                                 "智能构图：开（先构图裁剪再调色）"
                             else -> "智能构图：开，但构图模型未导入，本次将跳过裁剪（设置可导入）"
                         }
@@ -814,7 +912,9 @@ fun LanChongApp() {
                     onImageClick = { immersiveKind = 0 },
                     onCancel = {
                         // 只有 Running 可取消；重复点取消非法迁移直接忽略
-                        if (applyTaskEvent(TaskStateMachine.Event.CancelRequest)) {
+                        if (TaskStateMachine.canCancel(taskStateHolder.state) &&
+                            applyTaskEvent(TaskStateMachine.Event.CancelRequest)
+                        ) {
                             cancelling = true
                             cancelFlag.set(true)
                             ProcessingService.update(context, "正在取消…")
@@ -896,7 +996,7 @@ fun LanChongApp() {
                                     ErrorPolicy.ErrorKind.OutOfMemory
                                 ).message
                               } finally {
-                                endJob()
+                                endJob("导出")
                               }
                             }
                         }
@@ -906,6 +1006,11 @@ fun LanChongApp() {
                 )
                 Screen.Failed -> FailedScreen(
                     message = errorMsg,
+                    action = errorAction,
+                    onRetry = {
+                        val uri = pickedUri
+                        if (uri != null) startRetouch(uri) else screen = Screen.Home
+                    },
                     onRepick = { repickToHome() },
                     onModels = { screen = Screen.Settings },
                     onHome = { screen = Screen.Home }
@@ -928,6 +1033,8 @@ fun LanChongApp() {
                 Screen.Models -> ModelsScreen(
                     modelFiles = modelFiles,
                     missing = missing,
+                    retouchReady = retouchReady,
+                    retouchIncompatible = retouchIncompatible,
                     modelsPath = remember(modelsVersion) {
                         ModelStore.modelsDir(context).absolutePath
                     },
@@ -941,10 +1048,19 @@ fun LanChongApp() {
                         importFile.launch(arrayOf("*/*"))
                     },
                     onDelete = { file ->
-                        scope.launch {
-                            withContext(Dispatchers.IO) { runCatching { file.delete() } }
-                            modelsVersion++
-                            toast = "已删除 ${file.name}"
+                        // 删除占统一互斥门（审计 P1-2）
+                        if (tryBeginJob("删除权重")) {
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        ModelStore.deleteModelFile(context, file)
+                                    }
+                                    toast = "已删除 ${file.name}"
+                                } finally {
+                                    modelsVersion++
+                                    endJob("删除权重")
+                                }
+                            }
                         }
                     },
                     onBack = { screen = modelsReturn }
@@ -956,6 +1072,8 @@ fun LanChongApp() {
                         SettingsStore.setTheme(context, value.key)
                     },
                     missing = missing,
+                    retouchReady = retouchReady,
+                    retouchIncompatible = retouchIncompatible,
                     modelFiles = modelFiles,
                     importing = importing,
                     onImportZip = {
@@ -968,16 +1086,18 @@ fun LanChongApp() {
                     },
                     onManageModels = { modelsReturn = Screen.Settings; screen = Screen.Models },
                     onDeleteRetouchModel = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                ModelStore.REQUIRED.forEach { (name, _, _) ->
-                                    runCatching {
-                                        java.io.File(ModelStore.modelsDir(context), name).delete()
+                        if (tryBeginJob("删除权重")) {
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        ModelStore.deleteRetouchModel(context)
                                     }
+                                    toast = "已删除调色包，重新下载或导入后可继续调色"
+                                } finally {
+                                    modelsVersion++
+                                    endJob("删除权重")
                                 }
                             }
-                            modelsVersion++
-                            toast = "已删除调色包，重新下载或导入后可继续调色"
                         }
                     },
                     onModelDownloaded = { pack ->
@@ -990,7 +1110,7 @@ fun LanChongApp() {
                         SettingsStore.setSmartCrop(context, value)
                     },
                     frameliteReady = remember(modelsVersion) {
-                        ModelStore.frameliteReady(context)
+                        ModelStore.packReady(context, "framelite")
                     },
                     frameliteBytes = remember(modelsVersion) {
                         ModelStore.frameliteBytes(context)
@@ -1000,19 +1120,31 @@ fun LanChongApp() {
                         importFile.launch(arrayOf("*/*"))
                     },
                     onDeleteFrameliteModel = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                ModelStore.deleteFrameliteModel(context)
+                        if (tryBeginJob("删除权重")) {
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        ModelStore.deleteFrameliteModel(context)
+                                    }
+                                    toast = "已删除构图模型，之后不裁剪直接调色"
+                                } finally {
+                                    modelsVersion++
+                                    endJob("删除权重")
+                                }
                             }
-                            modelsVersion++
-                            toast = "已删除构图模型，之后不裁剪直接调色"
                         }
                     },
                     promptText = promptText,
                     onSavePrompt = { value ->
-                        SettingsStore.setPrompt(context, value)
-                        promptText = SettingsStore.prompt(context)
-                        toast = "提示词已保存，下次调色生效"
+                        // 保存前预算检查（审计 P1-7）：超长不落盘，免得
+                        // 每次调色都在开始时被拦才发现
+                        if (!PromptBudget.withinBudget(value)) {
+                            toast = "提示词太长（估算超过模型上下文预算），请缩短后再保存"
+                        } else {
+                            SettingsStore.setPrompt(context, value)
+                            promptText = SettingsStore.prompt(context)
+                            toast = "提示词已保存，下次调色生效"
+                        }
                     },
                     onResetPrompt = {
                         SettingsStore.resetPrompt(context)
@@ -1035,12 +1167,18 @@ fun LanChongApp() {
                         importFile.launch(arrayOf("*/*"))
                     },
                     onDeleteTranslateModel = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                ModelStore.deleteTranslateModel(context)
+                        if (tryBeginJob("删除权重")) {
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        ModelStore.deleteTranslateModel(context)
+                                    }
+                                    toast = "已删除专用翻译模型，改用调色大脑翻译（慢）"
+                                } finally {
+                                    modelsVersion++
+                                    endJob("删除权重")
+                                }
                             }
-                            modelsVersion++
-                            toast = "已删除专用翻译模型，改用调色大脑翻译（慢）"
                         }
                     },
                     lutPreviewSize = lutPreviewSize,
@@ -1218,43 +1356,6 @@ internal fun TopBar(title: String, onBack: (() -> Unit)? = null, trailing: @Comp
 
 // ---------- 首页 ----------
 
-@Composable
-private fun ModeCard(
-    m: Modes.Mode,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(CardColor)
-            .border(
-                if (selected) 2.dp else 1.dp,
-                if (selected) Primary else Line,
-                RoundedCornerShape(20.dp)
-            )
-            .clickable { onClick() }
-            .padding(14.dp)
-    ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    m.label,
-                    color = if (selected) Primary else Ink,
-                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold
-                )
-                if (m == Modes.Mode.Auto) {
-                    Spacer(Modifier.width(6.dp))
-                    Chip("主流程", ChipBg, Primary)
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(m.desc, color = Muted, fontSize = 13.sp)
-        }
-    }
-}
-
 /** HyperOS 胶囊分段控件：白色指示器弹簧滑动（Folme 阻尼约 0.8 轻微过冲）。 */
 @Composable
 private fun ModeSegmented(mode: Modes.Mode, onModeSelect: (Modes.Mode) -> Unit) {
@@ -1296,6 +1397,8 @@ private fun ModeSegmented(mode: Modes.Mode, onModeSelect: (Modes.Mode) -> Unit) 
 @Composable
 private fun HomeScreen(
     missing: List<Triple<String, String, Long>>,
+    retouchReady: Boolean,
+    retouchIncompatible: Boolean,
     hasPhoto: Boolean,
     preview: Bitmap?,
     previewFailed: Boolean,
@@ -1442,7 +1545,8 @@ private fun HomeScreen(
     // 底部主按钮：未选图点击先选图；权重不齐点击跳设置导入
     PrimaryButton(
         when {
-            missing.isNotEmpty() -> "先导入权重包"
+            retouchIncompatible -> "权重版本不兼容，去设置处理"
+            !retouchReady -> "先导入权重包"
             else -> "开始调色"
         },
         onClick = onStart
@@ -1450,7 +1554,9 @@ private fun HomeScreen(
     Spacer(Modifier.height(12.dp))
     Text(
         when {
-            missing.isNotEmpty() -> "调色权重不完整，导入后即可开始。单张约需几十秒（真机为准）。"
+            retouchIncompatible ->
+                "调色权重文件齐全但版本不兼容，请到设置删除调色包后重新下载或导入。"
+            !retouchReady -> "调色权重不完整，导入后即可开始。单张约需几十秒（真机为准）。"
             !hasPhoto -> "先选一张照片，再点开始调色。单张约需几十秒（真机为准）。"
             else -> "单张约需几十秒（真机为准），全程纯离线在本机计算。"
         },
@@ -1662,6 +1768,8 @@ private fun ResultScreen(
 @Composable
 private fun FailedScreen(
     message: String,
+    action: ErrorPolicy.ExitAction,
+    onRetry: () -> Unit,
     onRepick: () -> Unit,
     onModels: () -> Unit,
     onHome: () -> Unit
@@ -1678,12 +1786,34 @@ private fun FailedScreen(
         }
     }
     Spacer(Modifier.height(20.dp))
-    PrimaryButton("重新选图", onClick = onRepick)
-    Spacer(Modifier.height(12.dp))
-    SecondaryButton("设置（导入模型）", onClick = onModels)
-    Spacer(Modifier.height(8.dp))
-    TextButton(onClick = onHome, modifier = Modifier.fillMaxWidth()) {
-        Text("回首页", color = Primary, fontSize = 15.sp)
+    // 主按钮按 ErrorPolicy 出口动作渲染（审计 P1-5）：重试同图 /
+    // 换图 / 去设置下载导入 / 删除重下（去设置）/ 回首页看原图
+    val (primaryLabel, primaryAction) = when (action) {
+        ErrorPolicy.ExitAction.Retry -> "重试调色" to onRetry
+        ErrorPolicy.ExitAction.RepickPhoto -> "重新选图" to onRepick
+        ErrorPolicy.ExitAction.OpenSettings -> "去设置（下载/导入模型）" to onModels
+        ErrorPolicy.ExitAction.DeleteAndRedownload -> "去设置删除后重新下载" to onModels
+        ErrorPolicy.ExitAction.FallbackPreview -> "回首页看原图预览" to onHome
+        ErrorPolicy.ExitAction.Dismiss -> "回首页" to onHome
+    }
+    PrimaryButton(primaryLabel, onClick = primaryAction)
+    if (action != ErrorPolicy.ExitAction.RepickPhoto) {
+        Spacer(Modifier.height(12.dp))
+        SecondaryButton("重新选图", onClick = onRepick)
+    }
+    if (action != ErrorPolicy.ExitAction.OpenSettings &&
+        action != ErrorPolicy.ExitAction.DeleteAndRedownload
+    ) {
+        Spacer(Modifier.height(12.dp))
+        SecondaryButton("设置（导入模型）", onClick = onModels)
+    }
+    if (action != ErrorPolicy.ExitAction.Dismiss &&
+        action != ErrorPolicy.ExitAction.FallbackPreview
+    ) {
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onHome, modifier = Modifier.fillMaxWidth()) {
+            Text("回首页", color = Primary, fontSize = 15.sp)
+        }
     }
 }
 
@@ -1724,6 +1854,8 @@ private fun SavedScreen(onAgain: () -> Unit, onShare: () -> Unit, onHome: () -> 
 private fun ModelsScreen(
     modelFiles: List<File>,
     missing: List<Triple<String, String, Long>>,
+    retouchReady: Boolean,
+    retouchIncompatible: Boolean,
     modelsPath: String,
     importing: Boolean,
     onImportZip: () -> Unit,
@@ -1738,8 +1870,11 @@ private fun ModelsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("权重状态", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(8.dp))
-                if (missing.isEmpty()) Chip("全部就绪", ChipGreenBg, Green)
-                else Chip("缺 ${missing.size} 个文件", AmberBg, AmberInk)
+                when {
+                    retouchReady -> Chip("全部就绪", ChipGreenBg, Green)
+                    retouchIncompatible -> Chip("版本不兼容", AmberBg, AmberInk)
+                    else -> Chip("缺 ${missing.size} 个文件", AmberBg, AmberInk)
+                }
             }
             Spacer(Modifier.height(12.dp))
             ModelStore.REQUIRED.forEach { (name, label, approx) ->
