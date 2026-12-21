@@ -97,3 +97,20 @@ class SaveAndCachePolicyTest {
         assertEquals(listOf("old"), ResultCachePolicy.evictions(entries))
     }
 }
+
+class CacheLimitTest {
+    @org.junit.Test fun `上限钳制0到20坏值回默认`() {
+        org.junit.Assert.assertEquals(0, ResultCachePolicy.clampMaxEntries(0))
+        org.junit.Assert.assertEquals(20, ResultCachePolicy.clampMaxEntries(99))
+        org.junit.Assert.assertEquals(0, ResultCachePolicy.clampMaxEntries(-3))
+        org.junit.Assert.assertEquals(20, ResultCachePolicy.clampMaxEntries(null))
+        org.junit.Assert.assertEquals(5, ResultCachePolicy.clampMaxEntries(5))
+    }
+    @org.junit.Test fun `调小上限立即淘汰超额最旧`() {
+        val entries = (1..5).map { ResultCachePolicy.Entry("k$it", 10L, it.toLong()) }
+        org.junit.Assert.assertEquals(listOf("k1","k2","k3"),
+            ResultCachePolicy.evictions(entries, maxEntries = 2))
+        org.junit.Assert.assertEquals(5,
+            ResultCachePolicy.evictions(entries, maxEntries = 0).size)
+    }
+}
