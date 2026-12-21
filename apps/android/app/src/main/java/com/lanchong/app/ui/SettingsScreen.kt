@@ -1,6 +1,10 @@
 package com.lanchong.app.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -34,7 +38,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +58,7 @@ import com.lanchong.app.data.ModelDownloader
 import com.lanchong.app.data.ModelPack
 import com.lanchong.app.data.ModelPackages
 import com.lanchong.app.data.ModelStore
+import com.lanchong.app.data.ResultCache
 import com.lanchong.app.data.SettingsStore
 import java.io.File
 import kotlin.math.roundToInt
@@ -108,21 +118,15 @@ internal fun SettingsScreen(
     AnimatedContent(
         targetState = page,
         transitionSpec = {
-            if (targetState != SettingsPage.Root) {
-                (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeIn()) togetherWith
-                    (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeOut())
-            } else {
-                (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeIn()) togetherWith
-                    (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeOut())
-            }
+            PageTransition.transform(targetState != SettingsPage.Root)
         },
         label = "settingsTransition"
     ) { current ->
         Column {
             when (current) {
                 SettingsPage.Root -> {
-                    TopBar("设置", onBack = onBack)
-                    Spacer(Modifier.height(16.dp))
+                    SettingsHeader("设置", onBack = onBack)
+                    GroupLabel("通用")
                     CardBox {
                         Column {
                             SettingsEntryRow(
@@ -132,29 +136,32 @@ internal fun SettingsScreen(
                                     "构图包" + if (frameliteReady) "已就绪" else "未下载",
                                     "翻译包" + if (hasTranslateModel) "已就绪" else "未下载"
                                 ).joinToString(" · ")
-                            ) { page = SettingsPage.Models }
+                            , icon = "models") { page = SettingsPage.Models }
                             EntryDivider()
-                            SettingsEntryRow("外观", appTheme.label) { page = SettingsPage.Appearance }
+                            SettingsEntryRow("外观", appTheme.label, icon = "appearance") { page = SettingsPage.Appearance }
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(20.dp))
+                    GroupLabel("调色与导出")
                     CardBox {
                         Column {
                             SettingsEntryRow(
                                 "调色",
                                 "LUT 预览 ${lutPreviewSize}³ / 导出 ${lutExportSize}³ · 智能构图" +
                                     if (smartCropEnabled) "开" else "关"
-                            ) { page = SettingsPage.Retouch }
+                            , icon = "retouch") { page = SettingsPage.Retouch }
                             EntryDivider()
                             SettingsEntryRow(
                                 "导出与存储",
-                                "保存到 Pictures/懒虫调色 · JPEG 质量 $jpegQuality"
-                            ) { page = SettingsPage.Export }
+                                (if (SettingsStore.saveTreeUri(LocalContext.current) != null)
+                                    "保存到自定义目录" else "保存到 Pictures/懒虫调色") +
+                                    " · JPEG 质量 $jpegQuality"
+                            , icon = "export") { page = SettingsPage.Export }
                         }
                     }
                     Spacer(Modifier.height(12.dp))
                     CardBox {
-                        SettingsEntryRow("关于懒虫调色", "版本 ${BuildConfig.VERSION_NAME} · Apache-2.0 开源") {
+                        SettingsEntryRow("关于懒虫调色", "版本 ${BuildConfig.VERSION_NAME} · Apache-2.0 开源", icon = "about") {
                             page = SettingsPage.About
                         }
                     }
@@ -181,7 +188,7 @@ internal fun SettingsScreen(
                     onBack = { page = SettingsPage.Root }
                 )
                 SettingsPage.Appearance -> {
-                    TopBar("外观", onBack = { page = SettingsPage.Root })
+                    SettingsHeader("外观", onBack = { page = SettingsPage.Root })
                     Spacer(Modifier.height(16.dp))
                     Text("选择界面主题，立即生效并保存。", color = Muted, fontSize = 13.sp)
                     Spacer(Modifier.height(12.dp))
@@ -223,18 +230,10 @@ internal fun SettingsScreen(
                     onBack = { page = SettingsPage.Root }
                 )
                 SettingsPage.Export -> {
-                    TopBar("导出与存储", onBack = { page = SettingsPage.Root })
-                    Spacer(Modifier.height(16.dp))
-                    CardBox {
-                        Column {
-                            Text("保存位置", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "调色结果保存为副本到 Pictures/懒虫调色，永不覆盖原图。",
-                                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
-                            )
-                        }
-                    }
+                    SettingsHeader("导出与存储", onBack = { page = SettingsPage.Root })
+                    SaveLocationCard()
+                    Spacer(Modifier.height(12.dp))
+                    ResultCacheCard()
                     Spacer(Modifier.height(12.dp))
                     CardBox {
                         Column {
@@ -276,15 +275,108 @@ internal fun SettingsScreen(
     }
 }
 
-/** 一级入口行：标题 + 状态摘要 + ›。 */
+/**
+ * 设置页头（规格第 17 节，参照视频）：返回箭头单独一行，
+ * 其下大标题左对齐 28sp 粗体。一级/二级统一。
+ */
 @Composable
-private fun SettingsEntryRow(title: String, summary: String, onClick: () -> Unit) {
+private fun SettingsHeader(title: String, onBack: () -> Unit) {
+    Column {
+        Text(
+            "‹", color = Ink, fontSize = 30.sp,
+            modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                .clickable { onClickBack(onBack) }
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(title, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+private fun onClickBack(onBack: () -> Unit) = onBack()
+
+/** 分组小标题：13sp 灰色左对齐，卡片上方（规格第 17 节）。 */
+@Composable
+private fun GroupLabel(text: String) {
+    Text(text, color = Muted, fontSize = 13.sp)
+    Spacer(Modifier.height(8.dp))
+}
+
+/** 行内线性图标：36dp 浅灰圆底 + 主蓝线条图形（Canvas 自绘，不引图标库）。 */
+@Composable
+private fun SettingsRowIcon(kind: String) {
+    Box(
+        Modifier.width(36.dp).height(36.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(LocalPalette.current.segBg),
+        contentAlignment = Alignment.Center
+    ) {
+        val c = Primary
+        androidx.compose.foundation.Canvas(Modifier.width(20.dp).height(20.dp)) {
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f)
+            when (kind) {
+                "models" -> { // 立方体
+                    drawRect(c, topLeft = androidx.compose.ui.geometry.Offset(size.width*0.2f, size.height*0.2f),
+                        size = androidx.compose.ui.geometry.Size(size.width*0.6f, size.height*0.6f), style = stroke)
+                    drawLine(c, androidx.compose.ui.geometry.Offset(size.width*0.2f, size.height*0.2f),
+                        androidx.compose.ui.geometry.Offset(size.width*0.5f, size.height*0.5f), strokeWidth = 1.8f)
+                    drawLine(c, androidx.compose.ui.geometry.Offset(size.width*0.8f, size.height*0.2f),
+                        androidx.compose.ui.geometry.Offset(size.width*0.5f, size.height*0.5f), strokeWidth = 1.8f)
+                }
+                "appearance" -> { // 太阳
+                    drawCircle(c, radius = size.minDimension*0.22f, style = stroke)
+                    for (i in 0 until 8) {
+                        val a = i * Math.PI / 4
+                        drawLine(c,
+                            androidx.compose.ui.geometry.Offset(
+                                center.x + (size.minDimension*0.32f * kotlin.math.cos(a)).toFloat(),
+                                center.y + (size.minDimension*0.32f * kotlin.math.sin(a)).toFloat()),
+                            androidx.compose.ui.geometry.Offset(
+                                center.x + (size.minDimension*0.44f * kotlin.math.cos(a)).toFloat(),
+                                center.y + (size.minDimension*0.44f * kotlin.math.sin(a)).toFloat()),
+                            strokeWidth = 1.8f)
+                    }
+                }
+                "retouch" -> { // 滑杆
+                    listOf(0.3f, 0.5f, 0.7f).forEachIndexed { i, y ->
+                        drawLine(c, androidx.compose.ui.geometry.Offset(size.width*0.15f, size.height*y),
+                            androidx.compose.ui.geometry.Offset(size.width*0.85f, size.height*y), strokeWidth = 1.8f)
+                        drawCircle(c, radius = 3f,
+                            center = androidx.compose.ui.geometry.Offset(size.width*(0.35f + i*0.15f), size.height*y))
+                    }
+                }
+                "export" -> { // 文件夹
+                    drawRect(c, topLeft = androidx.compose.ui.geometry.Offset(size.width*0.12f, size.height*0.28f),
+                        size = androidx.compose.ui.geometry.Size(size.width*0.76f, size.height*0.5f), style = stroke)
+                    drawLine(c, androidx.compose.ui.geometry.Offset(size.width*0.12f, size.height*0.28f),
+                        androidx.compose.ui.geometry.Offset(size.width*0.4f, size.height*0.28f), strokeWidth = 1.8f)
+                }
+                else -> { // 信息 i
+                    drawCircle(c, radius = size.minDimension*0.4f, style = stroke)
+                    drawCircle(c, radius = 2f,
+                        center = androidx.compose.ui.geometry.Offset(center.x, size.height*0.32f))
+                    drawLine(c, androidx.compose.ui.geometry.Offset(center.x, size.height*0.45f),
+                        androidx.compose.ui.geometry.Offset(center.x, size.height*0.68f), strokeWidth = 2f)
+                }
+            }
+        }
+    }
+}
+
+/** 一级入口行（规格第 17 节）：图标 + 标题/副标题 + 右侧 ›，行高约 64dp。 */
+@Composable
+private fun SettingsEntryRow(
+    title: String, summary: String, icon: String = "info", onClick: () -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .clickable { onClick() }
             .padding(horizontal = 4.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        SettingsRowIcon(icon)
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
@@ -296,7 +388,11 @@ private fun SettingsEntryRow(title: String, summary: String, onClick: () -> Unit
 
 @Composable
 private fun EntryDivider() {
-    Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+    // 分割线内缩对齐标题起始（图标 36 + 间距 14 + 行 padding 4 ≈ 54dp）
+    Box(
+        Modifier.fillMaxWidth().padding(start = 54.dp)
+            .height(1.dp).background(Line)
+    )
 }
 
 /** 模型管理二级页：三包按需下载（断点续传+校验）+ 手动导入兜底。 */
@@ -322,7 +418,7 @@ private fun ModelsSettingsPage(
     onModelDownloaded: (ModelPack) -> Unit,
     onBack: () -> Unit
 ) {
-    TopBar("模型管理", onBack = onBack)
+    SettingsHeader("模型管理", onBack = onBack)
     Spacer(Modifier.height(16.dp))
     Text(
         "三个模型包分开下载、按需选择，全部本地离线运行，照片不出手机。" +
@@ -498,7 +594,7 @@ private fun RetouchSettingsPage(
     onLutExportChange: (Int) -> Unit,
     onBack: () -> Unit
 ) {
-    TopBar("调色", onBack = onBack)
+    SettingsHeader("调色", onBack = onBack)
     Spacer(Modifier.height(16.dp))
     Text("构图、提示词、分析翻译与导出精度。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
     Spacer(Modifier.height(12.dp))
@@ -611,7 +707,7 @@ private fun RetouchSettingsPage(
 /** 关于二级页：后台运行权限、诊断日志、版本与许可。 */
 @Composable
 private fun AboutSettingsPage(onBack: () -> Unit) {
-    TopBar("关于懒虫调色", onBack = onBack)
+    SettingsHeader("关于懒虫调色", onBack = onBack)
     Spacer(Modifier.height(16.dp))
     CardBox {
         Column {
@@ -812,6 +908,109 @@ private fun UpdateCard() {
                             else -> com.lanchong.app.data.AppUpdater.check()
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** 保存位置卡（规格第 14 节）：默认相册或 SAF 自定义目录，授权持久可清除。 */
+@Composable
+private fun SaveLocationCard() {
+    val context = LocalContext.current
+    var treeUri by remember { mutableStateOf(SettingsStore.saveTreeUri(context)) }
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            SettingsStore.setSaveTreeUri(context, uri.toString())
+            treeUri = uri.toString()
+        }
+    }
+    CardBox {
+        Column {
+            Text("保存位置", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (treeUri == null) {
+                    "当前：相册 Pictures/懒虫调色。调色结果保存为副本，永不覆盖原图。"
+                } else {
+                    "当前：自定义目录（${folderDisplayName(context, treeUri!!)}）。" +
+                        "同名文件自动改名不覆盖；目录不可用时自动回退相册并提示。"
+                },
+                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            PrimaryButton(if (treeUri == null) "选择保存文件夹" else "更换保存文件夹") {
+                picker.launch(null)
+            }
+            if (treeUri != null) {
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton("恢复默认（相册）") {
+                    runCatching {
+                        context.contentResolver.releasePersistableUriPermission(
+                            Uri.parse(treeUri!!),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    }
+                    SettingsStore.setSaveTreeUri(context, null)
+                    treeUri = null
+                }
+            }
+        }
+    }
+}
+
+private fun folderDisplayName(context: android.content.Context, treeUriText: String): String =
+    runCatching {
+        val uri = Uri.parse(treeUriText)
+        val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
+        val docUri = android.provider.DocumentsContract
+            .buildDocumentUriUsingTree(uri, docId)
+        context.contentResolver.query(
+            docUri,
+            arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "已选文件夹"
+
+/** 调色结果缓存卡（规格第 15 节）：占用展示 + 一键清除。 */
+@Composable
+private fun ResultCacheCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var bytes by remember { mutableStateOf(0L) }
+    var count by remember { mutableStateOf(0) }
+    var cleared by remember { mutableStateOf(false) }
+    LaunchedEffect(cleared) {
+        val (b, c) = withContext(Dispatchers.IO) {
+            ResultCache.totalBytes(context) to ResultCache.entryCount(context)
+        }
+        bytes = b; count = c
+    }
+    CardBox {
+        Column {
+            Text("调色结果缓存", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "同一张图同配置再次调色直接载入上次结果，不重跑模型。" +
+                    "当前 $count 条 · ${ModelStore.formatSize(bytes)}" +
+                    "（上限 20 条 / 500MB，超限自动清理最旧）。",
+                color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton("清除缓存", enabled = count > 0) {
+                scope.launch {
+                    withContext(Dispatchers.IO) { ResultCache.clear(context) }
+                    cleared = !cleared
                 }
             }
         }

@@ -88,6 +88,8 @@ import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.hazeChild
 import com.lanchong.app.data.ImageStore
 import com.lanchong.app.data.ModelStore
+import com.lanchong.app.data.ResultCache
+import com.lanchong.app.data.ResultCachePolicy
 import com.lanchong.app.data.SettingsStore
 import com.lanchong.app.engine.Modes
 import com.lanchong.app.engine.RetouchCancelled
@@ -267,7 +269,7 @@ fun LanChongApp() {
         pendingStart = uri to forceNoCrop
         notifPermAnswered++
     }
-    fun startRetouchInternal(uri: Uri, forceNoCrop: Boolean = false) {
+    fun startRetouchRun(uri: Uri, forceNoCrop: Boolean = false, cacheKey: String? = null) {
         // 指令先拼好并做预算检查（审计 P1-7）：超长在占互斥门/启
         // 前台服务/视觉推理之前就拦下，中文提示不白等。
         val prompt = when (mode) {
@@ -387,6 +389,28 @@ fun LanChongApp() {
                     }
                     screen = Screen.Result
                     finishedOk = true
+                    // 成功写缓存（规格第 15 节）；写失败静默降级不挡结果
+                    if (cacheKey != null) {
+                        scope.launch(Dispatchers.IO) {
+                            ResultCache.store(
+                                context, cacheKey,
+                                ResultCache.Cached(
+                                    bitmap = result.bitmap,
+                                    sourceBitmap = result.sourceBitmap,
+                                    analysisEn = result.analysisEn,
+                                    analysisZh = zh,
+                                    cropApplied = result.cropBox != null &&
+                                        result.cropNote == null,
+                                    cropAreaRatio = result.cropAreaRatio,
+                                    cropNote = result.cropNote,
+                                    headLatent = result.headLatent,
+                                    previewLutSize = result.previewLutSize,
+                                    exportAsPng = result.exportAsPng,
+                                    exportCapped = result.exportCapped
+                                )
+                            )
+                        }
+                    }
                 }
             } catch (e: RetouchCancelled) {
                 withContext(Dispatchers.Main) {
@@ -452,6 +476,68 @@ fun LanChongApp() {
                     )
                     endJob("调色")
                 }
+            }
+        }
+    }
+
+    /**
+     * 调色入口先查结果缓存（规格第 15 节）：同图同配置命中直接载入
+     * 结果页不重跑；未命中走正常流水线，成功后写缓存。
+     */
+    fun startRetouchInternal(uri: Uri, forceNoCrop: Boolean = false) {
+        val promptForKey = when (mode) {
+            Modes.Mode.Style -> {
+                val instruction = if (styleCustom.isNotBlank()) {
+                    Modes.convertStyleInput(styleCustom)
+                } else {
+                    val en = Modes.STYLE_TAGS
+                        .firstOrNull { it.first == styleTagZh }?.second
+                        ?: "Dreamy Pink"
+                    Modes.styleInstructionForTag(en)
+                }
+                Modes.stylePrompt(instruction)
+            }
+            Modes.Mode.Param -> Modes.paramPrompt(paramValues)
+            else -> SettingsStore.prompt(context)
+        }
+        scope.launch {
+            val key = withContext(Dispatchers.IO) {
+                val (size, modified) = ResultCache.sourceIdentity(context, uri)
+                ResultCachePolicy.cacheKey(
+                    ResultCachePolicy.KeyInputs(
+                        sourceUri = uri.toString(),
+                        sourceSize = size,
+                        sourceModified = modified,
+                        prompt = promptForKey,
+                        maskValues = if (mode == Modes.Mode.Param) paramValues else emptyMap(),
+                        smartCrop = smartCrop && !forceNoCrop,
+                        previewLutSize = SettingsStore.lutPreviewSize(context),
+                        translate = SettingsStore.translate(context),
+                        weightFingerprint = ResultCache.weightFingerprint(context)
+                    )
+                )
+            }
+            val hit = withContext(Dispatchers.IO) { ResultCache.load(context, key) }
+            if (hit != null) {
+                resultBitmap = hit.bitmap
+                sourceBitmap = hit.sourceBitmap
+                originalBitmap = hit.sourceBitmap
+                resultHeadLatent = hit.headLatent
+                resultPreviewLutSize = hit.previewLutSize
+                resultExportAsPng = hit.exportAsPng
+                resultExportCapped = hit.exportCapped
+                cropApplied = hit.cropApplied
+                cropAreaRatio = hit.cropAreaRatio
+                cropNote = hit.cropNote
+                analysisEn = hit.analysisEn
+                analysisZh = hit.analysisZh
+                translateFailed = false
+                translateError = ""
+                timingsText = "缓存命中，未重跑模型"
+                screen = Screen.Result
+                toast = "已载入上次调色结果（缓存）"
+            } else {
+                startRetouchRun(uri, forceNoCrop, key)
             }
         }
     }
@@ -740,14 +826,9 @@ fun LanChongApp() {
             transitionSpec = {
                 // Push/Pop 滑动+视差+淡入，与 Main 内各页一致
                 val order = listOf(Layer.Main, Layer.Immersive, Layer.Detail)
-                val forward = order.indexOf(targetState) >= order.indexOf(initialState)
-                if (forward) {
-                    (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeIn()) togetherWith
-                        (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeOut())
-                } else {
-                    (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeIn()) togetherWith
-                        (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeOut())
-                }
+                PageTransition.transform(
+                    order.indexOf(targetState) >= order.indexOf(initialState)
+                )
             },
             label = "layerTransition"
         ) { currentLayer ->
@@ -854,14 +935,9 @@ fun LanChongApp() {
                 transitionSpec = {
                     val order = listOf(Screen.Home, Screen.Analyzing, Screen.Result,
                         Screen.Saved, Screen.Failed, Screen.Models, Screen.Settings)
-                    val forward = order.indexOf(targetState) >= order.indexOf(initialState)
-                    if (forward) {
-                        (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeOut())
-                    } else {
-                        (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeIn()) togetherWith
-                            (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeOut())
-                    }
+                    PageTransition.transform(
+                        order.indexOf(targetState) >= order.indexOf(initialState)
+                    )
                 },
                 label = "screenTransition"
             ) { currentScreen ->
@@ -978,7 +1054,7 @@ fun LanChongApp() {
                                 if (rebaked) exportBmp?.recycle()
                                 saving = false
                                 if (out != null) {
-                                    savedUri = out
+                                    savedUri = out.uri
                                     screen = Screen.Saved
                                     if (exportFailed) {
                                         toast = "导出档渲染失败，已按预览精度保存"
@@ -986,6 +1062,10 @@ fun LanChongApp() {
                                         toast = "原图长边超过 16384，已等比缩小到长边 16384 保存"
                                     } else if (resultExportAsPng) {
                                         toast = "已按 PNG 保存（保留透明通道）"
+                                    } else if (out.fellBack) {
+                                        toast = "自定义保存目录不可用，已保存到相册 Pictures/懒虫调色"
+                                    } else if (out.usedCustomDir) {
+                                        toast = "已保存到自定义目录"
                                     }
                                 } else {
                                     toast = "保存失败，请重试"
