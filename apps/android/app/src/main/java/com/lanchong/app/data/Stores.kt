@@ -278,6 +278,7 @@ object SettingsStore {
     private const val KEY_LUT_EXPORT = "lut_export_size"
     private const val KEY_THEME = "app_theme"
     private const val KEY_SAVE_TREE_URI = "save_tree_uri"
+    private const val KEY_CACHE_MAX_ENTRIES = "cache_max_entries"
 
     /** LUT 精度可选档位（边长，实际为 size³ 个采样点）；native decoder 上限 65。 */
     val LUT_SIZES = listOf(17, 33, 65)
@@ -318,6 +319,18 @@ object SettingsStore {
         if (value == null) e.remove(KEY_SAVE_TREE_URI)
         else e.putString(KEY_SAVE_TREE_URI, value)
         e.apply()
+    }
+
+    /** 缓存条数上限 0–20（0=关缓存），默认 20，坏值钳制。 */
+    fun cacheMaxEntries(context: Context): Int =
+        ResultCachePolicy.clampMaxEntries(
+            safe<Int?>(null) { prefs(context).getInt(KEY_CACHE_MAX_ENTRIES, ResultCachePolicy.MAX_ENTRIES) }
+        )
+
+    fun setCacheMaxEntries(context: Context, value: Int) {
+        prefs(context).edit()
+            .putInt(KEY_CACHE_MAX_ENTRIES, ResultCachePolicy.clampMaxEntries(value))
+            .apply()
     }
 
     fun setTheme(context: Context, value: String) {
