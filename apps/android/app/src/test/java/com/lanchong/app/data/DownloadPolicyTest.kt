@@ -102,4 +102,16 @@ class DownloadPolicyTest {
         assertTrue(DownloadPolicy.sha256Matches(" abc ", "ABC"))
         assertFalse(DownloadPolicy.sha256Matches("abc", "abd"))
     }
+    // ---- nextAfterRestart 划分（审查 P2-3）：镜像优先于整轮重试 ----
+    @Test fun `主地址断点失效应先试镜像地址`() =
+        assertEquals(0 to 1, DownloadPolicy.nextAfterRestart(0, 2, 0))
+
+    @Test fun `全部地址失效才应进下一轮整轮重试`() =
+        assertEquals(1 to 0, DownloadPolicy.nextAfterRestart(1, 2, 0))
+
+    @Test fun `第二轮全部失效不应再重试`() =
+        assertNull(DownloadPolicy.nextAfterRestart(1, 2, 1))
+
+    @Test fun `只有一个地址失效后应整轮重试一次`() =
+        assertEquals(1 to 0, DownloadPolicy.nextAfterRestart(0, 1, 0))
 }
