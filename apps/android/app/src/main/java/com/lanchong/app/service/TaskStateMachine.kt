@@ -49,3 +49,25 @@ object TaskStateMachine {
     /** 只有 Running 可请求取消；Cancelling 重复点取消是非法迁移（忽略）。 */
     fun canCancel(state: State): Boolean = state == State.Running
 }
+
+/**
+ * 任务状态 holder（规格「后台保活」接入层）：状态只存一份在 holder 里，
+ * 协程闭包捕获 holder 本身而非某一刻的 State 值，finally 里的
+ * Complete/Fail/CancelConfirmed 读到的永远是最新状态，不会被陈旧闭包
+ * 误拒（审查 P1-1：旧实现捕获组合时刻的 taskState 值，迁移静默失效）。
+ * apply 同步化：主线程事件与协程收尾事件串行判定。
+ */
+class TaskStateHolder(initial: TaskStateMachine.State = TaskStateMachine.State.Idle) {
+
+    @Volatile
+    var state: TaskStateMachine.State = initial
+        private set
+
+    /** 合法迁移才改状态并返回 true；非法迁移不改状态返回 false。 */
+    @Synchronized
+    fun apply(event: TaskStateMachine.Event): Boolean {
+        val next = TaskStateMachine.transition(state, event) ?: return false
+        state = next
+        return true
+    }
+}
