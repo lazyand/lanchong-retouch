@@ -122,7 +122,12 @@ internal fun SettingsScreen(
         },
         label = "settingsTransition"
     ) { current ->
-        Column {
+        // 不透明背景+裁剪：转场时旧页文字不透出重叠（残影修复）
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(0.dp))
+                .background(LocalPalette.current.bg)
+        ) {
             when (current) {
                 SettingsPage.Root -> {
                     SettingsHeader("设置", onBack = onBack)
@@ -189,7 +194,7 @@ internal fun SettingsScreen(
                 )
                 SettingsPage.Appearance -> {
                     SettingsHeader("外观", onBack = { page = SettingsPage.Root })
-                    Spacer(Modifier.height(16.dp))
+                    GroupLabel("主题")
                     Text("选择界面主题，立即生效并保存。", color = Muted, fontSize = 13.sp)
                     Spacer(Modifier.height(12.dp))
                     CardBox {
@@ -231,6 +236,7 @@ internal fun SettingsScreen(
                 )
                 SettingsPage.Export -> {
                     SettingsHeader("导出与存储", onBack = { page = SettingsPage.Root })
+                    GroupLabel("保存")
                     SaveLocationCard()
                     Spacer(Modifier.height(12.dp))
                     ResultCacheCard()
@@ -238,7 +244,7 @@ internal fun SettingsScreen(
                     CardBox {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("JPEG 保存质量", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text("JPEG 保存质量", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.weight(1f))
                                 Text("$jpegQuality", color = Primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -258,7 +264,7 @@ internal fun SettingsScreen(
                     Spacer(Modifier.height(12.dp))
                     CardBox {
                         Column {
-                            Text("权重占用", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text("权重占用", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 "调色权重 ${ModelStore.formatSize(modelFiles.sumOf { it.length() })}" +
@@ -281,17 +287,21 @@ internal fun SettingsScreen(
  */
 @Composable
 private fun SettingsHeader(title: String, onBack: () -> Unit) {
-    Column {
+    // 参考图样式：圆形白底返回按钮左上、标题居中粗黑
+    Box(Modifier.fillMaxWidth().height(52.dp)) {
+        Box(
+            Modifier.width(44.dp).height(44.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(LocalPalette.current.card)
+                .clickable { onClickBack(onBack) },
+            contentAlignment = Alignment.Center
+        ) { Text("‹", color = Ink, fontSize = 26.sp) }
         Text(
-            "‹", color = Ink, fontSize = 30.sp,
-            modifier = Modifier.clip(RoundedCornerShape(12.dp))
-                .clickable { onClickBack(onBack) }
-                .padding(horizontal = 8.dp, vertical = 2.dp)
+            title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.Center)
         )
-        Spacer(Modifier.height(6.dp))
-        Text(title, color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(20.dp))
     }
+    Spacer(Modifier.height(16.dp))
 }
 
 private fun onClickBack(onBack: () -> Unit) = onBack()
@@ -307,13 +317,11 @@ private fun GroupLabel(text: String) {
 @Composable
 private fun SettingsRowIcon(kind: String) {
     Box(
-        Modifier.width(36.dp).height(36.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(LocalPalette.current.segBg),
+        Modifier.width(28.dp).height(28.dp),
         contentAlignment = Alignment.Center
     ) {
-        val c = Primary
-        androidx.compose.foundation.Canvas(Modifier.width(20.dp).height(20.dp)) {
+        val c = Ink
+        androidx.compose.foundation.Canvas(Modifier.width(26.dp).height(26.dp)) {
             val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f)
             when (kind) {
                 "models" -> { // 立方体
@@ -372,17 +380,17 @@ private fun SettingsEntryRow(
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .clickable { onClick() }
-            .padding(horizontal = 4.dp, vertical = 14.dp),
+            .padding(horizontal = 4.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SettingsRowIcon(icon)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
             Text(summary, color = Muted, fontSize = 12.sp)
         }
-        Text("›", color = Muted, fontSize = 20.sp)
+        Text("›", color = Muted, fontSize = 22.sp, fontWeight = FontWeight.Light)
     }
 }
 
@@ -390,7 +398,7 @@ private fun SettingsEntryRow(
 private fun EntryDivider() {
     // 分割线内缩对齐标题起始（图标 36 + 间距 14 + 行 padding 4 ≈ 54dp）
     Box(
-        Modifier.fillMaxWidth().padding(start = 54.dp)
+        Modifier.fillMaxWidth().padding(start = 46.dp, end = 4.dp)
             .height(1.dp).background(Line)
     )
 }
@@ -419,7 +427,7 @@ private fun ModelsSettingsPage(
     onBack: () -> Unit
 ) {
     SettingsHeader("模型管理", onBack = onBack)
-    Spacer(Modifier.height(16.dp))
+    GroupLabel("模型包")
     Text(
         "三个模型包分开下载、按需选择，全部本地离线运行，照片不出手机。" +
             "下载走 GitHub Release，支持断点续传与完整性校验；也可以手动导入 zip。",
@@ -595,13 +603,13 @@ private fun RetouchSettingsPage(
     onBack: () -> Unit
 ) {
     SettingsHeader("调色", onBack = onBack)
-    Spacer(Modifier.height(16.dp))
+    GroupLabel("构图与分析")
     Text("构图、提示词、分析翻译与导出精度。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
     Spacer(Modifier.height(12.dp))
     CardBox {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("先智能构图再调色", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("先智能构图再调色", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (smartCropEnabled) {
@@ -666,7 +674,7 @@ private fun RetouchSettingsPage(
     CardBox {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("完成后翻译成中文", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("完成后翻译成中文", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (translateEnabled) {
@@ -688,7 +696,7 @@ private fun RetouchSettingsPage(
     Spacer(Modifier.height(12.dp))
     CardBox {
         Column {
-            Text("LUT 精度", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text("LUT 精度", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
             Text(
                 "数值越大，色彩过渡越细腻，但渲染越慢。预览用低档更快出图；" +
@@ -708,7 +716,7 @@ private fun RetouchSettingsPage(
 @Composable
 private fun AboutSettingsPage(onBack: () -> Unit) {
     SettingsHeader("关于懒虫调色", onBack = onBack)
-    Spacer(Modifier.height(16.dp))
+    GroupLabel("运行与版本")
     CardBox {
         Column {
             val ctx = LocalContext.current
@@ -720,7 +728,7 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
                 ctx.getSystemService(android.os.PowerManager::class.java)
                     ?.isIgnoringBatteryOptimizations(ctx.packageName) == true
             }
-            Text("后台运行", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text("后台运行", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
             Text(
                 "切后台/黑屏继续调色需要下面两项都打开。小米 HyperOS 在通知被关时" +
@@ -834,7 +842,7 @@ private fun UpdateCard() {
     val state by com.lanchong.app.data.AppUpdater.state.collectAsState()
     CardBox {
         Column {
-            Text("检查更新", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text("检查更新", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
             Text(
                 "当前版本 v${BuildConfig.VERSION_NAME}。点检查才会联网查 GitHub 最新版，" +
@@ -936,7 +944,7 @@ private fun SaveLocationCard() {
     }
     CardBox {
         Column {
-            Text("保存位置", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text("保存位置", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
             Text(
                 if (treeUri == null) {
@@ -990,6 +998,7 @@ private fun ResultCacheCard() {
     var bytes by remember { mutableStateOf(0L) }
     var count by remember { mutableStateOf(0) }
     var cleared by remember { mutableStateOf(false) }
+    var maxEntries by remember { mutableStateOf(SettingsStore.cacheMaxEntries(context)) }
     LaunchedEffect(cleared) {
         val (b, c) = withContext(Dispatchers.IO) {
             ResultCache.totalBytes(context) to ResultCache.entryCount(context)
@@ -998,14 +1007,40 @@ private fun ResultCacheCard() {
     }
     CardBox {
         Column {
-            Text("调色结果缓存", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text("调色结果缓存", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
             Text(
                 "同一张图同配置再次调色直接载入上次结果，不重跑模型。" +
                     "当前 $count 条 · ${ModelStore.formatSize(bytes)}" +
-                    "（上限 20 条 / 500MB，超限自动清理最旧）。",
+                    "（字节上限 500MB，超限自动清理最旧）。",
                 color = Muted, fontSize = 13.sp, lineHeight = 19.sp
             )
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("缓存条数上限", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.weight(1f))
+                Text(if (maxEntries == 0) "关闭" else "$maxEntries 条",
+                    color = Primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Slider(
+                value = maxEntries.toFloat(),
+                onValueChange = { v ->
+                    maxEntries = v.roundToInt()
+                    SettingsStore.setCacheMaxEntries(context, maxEntries)
+                },
+                onValueChangeFinished = {
+                    // 调小立即淘汰超额
+                    scope.launch {
+                        withContext(Dispatchers.IO) { ResultCache.prune(context) }
+                        cleared = !cleared
+                    }
+                },
+                valueRange = 0f..20f,
+                steps = 19,
+                colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
+            )
+            Text("最大 20 条，0 为关闭缓存（不读不写）。调小后立即清理超额的最旧结果。",
+                color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
             Spacer(Modifier.height(12.dp))
             SecondaryButton("清除缓存", enabled = count > 0) {
                 scope.launch {
