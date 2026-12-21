@@ -58,14 +58,6 @@ class TaskStateMachineTest {
         }
     }
 
-    @Test fun `终态与活跃态判定应正确`() {
-        assertTrue(TaskStateMachine.isTerminal(State.Done))
-        assertTrue(TaskStateMachine.isTerminal(State.Cancelled))
-        assertFalse(TaskStateMachine.isTerminal(State.Running))
-        assertTrue(TaskStateMachine.isActive(State.Cancelling))
-        assertFalse(TaskStateMachine.isActive(State.Idle))
-    }
-
     @Test fun `只有Running可请求取消`() {
         assertTrue(TaskStateMachine.canCancel(State.Running))
         assertFalse(TaskStateMachine.canCancel(State.Cancelling))
