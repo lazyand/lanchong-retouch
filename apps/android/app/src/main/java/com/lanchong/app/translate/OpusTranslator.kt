@@ -131,9 +131,6 @@ object OpusTranslator {
      */
     data class SentenceResult(val text: String, val truncated: Boolean)
 
-    fun translateSentence(dir: File, english: String, isCancelled: () -> Boolean): String =
-        translateSentenceDetailed(dir, english, isCancelled).text
-
     fun translateSentenceDetailed(
         dir: File, english: String, isCancelled: () -> Boolean
     ): SentenceResult =
