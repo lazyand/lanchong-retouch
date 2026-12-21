@@ -47,6 +47,11 @@ object ErrorPolicy {
         "no space", "空间不足", "read-only", "permission denied", "权限"
     )
 
+    /**
+     * 子串匹配分类：native 报错无结构化错误码，只能靠关键词。误分类
+     * （如路径含 "timeout"）后果仅是文案/出口不准，不影响功能与数据；
+     * 阶段与异常类名优先于文案关键词，已尽量压低误判。
+     */
     fun classify(stage: Stage, exceptionClassName: String?, nativeMessage: String?): ErrorKind {
         val cls = (exceptionClassName ?: "").lowercase()
         val msg = (nativeMessage ?: "").lowercase()
