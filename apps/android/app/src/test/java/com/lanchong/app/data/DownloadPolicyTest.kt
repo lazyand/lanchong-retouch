@@ -34,13 +34,13 @@ class DownloadPolicyTest {
     @Test fun `206且ContentRange起点与断点一致应追加`() {
         assertEquals(DownloadPolicy.ResponseDecision.Append,
             DownloadPolicy.responseDecision(500, 206, 500))
-        assertTrue(DownloadPolicy.shouldAppend(500, 206, 500))
     }
 
     @Test fun `206起点与断点不符应删断点重下不拼错位数据`() {
         assertEquals(DownloadPolicy.ResponseDecision.RetryFreshRequest,
             DownloadPolicy.responseDecision(500, 206, 0))
-        assertFalse(DownloadPolicy.shouldAppend(500, 206, 499))
+        assertEquals(DownloadPolicy.ResponseDecision.RetryFreshRequest,
+            DownloadPolicy.responseDecision(500, 206, 499))
     }
 
     @Test fun `206缺ContentRange头应重下`() =
@@ -86,16 +86,20 @@ class DownloadPolicyTest {
         assertFalse(DownloadPolicy.exceedsExpected(999, 1000))
     }
 
-    // ---- SHA-256 已知向量 + 大小写 ----
-    @Test fun `空串SHA256应等于已知向量`() =
+    // ---- 流式摘要转 hex 已知向量 + 大小写（生产校验走流式 digest）----
+    @Test fun `空串流式摘要转hex应等于已知向量`() =
         assertEquals(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            DownloadPolicy.sha256Hex(ByteArray(0)))
+            DownloadPolicy.digestToHex(
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(ByteArray(0))))
 
-    @Test fun `abc的SHA256应等于已知向量`() =
+    @Test fun `abc流式摘要转hex应等于已知向量`() =
         assertEquals(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            DownloadPolicy.sha256Hex("abc".toByteArray()))
+            DownloadPolicy.digestToHex(
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest("abc".toByteArray())))
 
     @Test fun `SHA比对大小写不敏感且忽略首尾空白`() {
         assertTrue(DownloadPolicy.sha256Matches("ABCDEF", "abcdef"))
