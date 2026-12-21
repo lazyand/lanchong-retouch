@@ -842,16 +842,11 @@ fun LanChongApp() {
             screen == Screen.Detail && resultBitmap != null -> Layer.Detail
             else -> Layer.Main
         }
-        AnimatedContent(
-            targetState = layer,
-            transitionSpec = {
-                // Push/Pop 滑动+视差+淡入，与 Main 内各页一致
-                val order = listOf(Layer.Main, Layer.Immersive, Layer.Detail)
-                PageTransition.transform(
-                    order.indexOf(targetState) >= order.indexOf(initialState)
-                )
-            },
-            label = "layerTransition"
+        PageHost(
+            target = layer,
+            order = { listOf(Layer.Main, Layer.Immersive, Layer.Detail).indexOf(it) },
+            background = bgColor,
+            fillHeight = true
         ) { currentLayer ->
         Box(Modifier.fillMaxSize().background(bgColor)) {
         when (currentLayer) {
@@ -952,16 +947,11 @@ fun LanChongApp() {
                 .widthIn(max = 720.dp)
                 .align(Alignment.TopCenter)
         ) {
-            AnimatedContent(
-                targetState = screen,
-                transitionSpec = {
-                    val order = listOf(Screen.Home, Screen.Analyzing, Screen.Result,
-                        Screen.Saved, Screen.Failed, Screen.Settings, Screen.Models, Screen.Detail)
-                    PageTransition.transform(
-                        order.indexOf(targetState) >= order.indexOf(initialState)
-                    )
-                },
-                label = "screenTransition"
+            PageHost(
+                target = screen,
+                order = { listOf(Screen.Home, Screen.Analyzing, Screen.Result,
+                    Screen.Saved, Screen.Failed, Screen.Settings, Screen.Models, Screen.Detail).indexOf(it) },
+                background = palette.bg
             ) { currentScreen ->
             Column(Modifier.fillMaxWidth().background(palette.bg)) {
             when (currentScreen) {
@@ -1552,45 +1542,6 @@ private fun HomeScreen(
     }
     Text("AI 智能调色 · 纯离线，照片不出手机", color = Muted, fontSize = 14.sp)
     Spacer(Modifier.height(16.dp))
-    if (cachedPreviews.isNotEmpty()) {
-        Text("已缓存的调色结果", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(10.dp))
-        androidx.compose.foundation.lazy.LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(cachedPreviews.size) { i ->
-                val pv = cachedPreviews[i]
-                Column(Modifier.width(92.dp)) {
-                    Box {
-                        Image(
-                            bitmap = pv.thumb.asImageBitmap(),
-                            contentDescription = "已缓存调色结果",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.size(92.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { onOpenCached(pv.key) }
-                        )
-                        Text(
-                            "✕", color = Color.White, fontSize = 12.sp,
-                            modifier = Modifier.align(Alignment.TopEnd)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .clickable { onDeleteCached(pv.key) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
-                            .format(java.util.Date(pv.cachedAtMs)),
-                        color = Muted, fontSize = 11.sp
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-    }
-
     // 顶部选图区：点击选图，选完显示预览（等比完整不拉伸），点预览更换
     Text("选择照片", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(10.dp))
@@ -1728,6 +1679,47 @@ private fun HomeScreen(
         color = Muted, fontSize = 13.sp,
         modifier = Modifier.fillMaxWidth()
     )
+    // 已缓存预览在调色区下方（用户指定，不占首页顶部）
+    Spacer(Modifier.height(20.dp))
+    if (cachedPreviews.isNotEmpty()) {
+        Text("已缓存的调色结果", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(cachedPreviews.size) { i ->
+                val pv = cachedPreviews[i]
+                Column(Modifier.width(92.dp)) {
+                    Box {
+                        Image(
+                            bitmap = pv.thumb.asImageBitmap(),
+                            contentDescription = "已缓存调色结果",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.size(92.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onOpenCached(pv.key) }
+                        )
+                        Text(
+                            "✕", color = Color.White, fontSize = 12.sp,
+                            modifier = Modifier.align(Alignment.TopEnd)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .clickable { onDeleteCached(pv.key) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
+                            .format(java.util.Date(pv.cachedAtMs)),
+                        color = Muted, fontSize = 11.sp
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+
 }
 
 // ---------- 分析中 ----------
