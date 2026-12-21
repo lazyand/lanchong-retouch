@@ -81,4 +81,60 @@ class TaskStateMachineTest {
         s = TaskStateMachine.transition(s, Event.Reset)!!
         assertEquals(State.Idle, s)
     }
+    // ---- 接入层 holder（审查 P1-1）：闭包捕获 holder 不捕获旧值 ----
+    @Test fun `holder协程收尾迁移应读最新状态不被陈旧闭包误拒`() {
+        val holder = TaskStateHolder()
+        val captured = holder // 模拟协程启动时捕获的引用
+        assertTrue(holder.apply(Event.Start))
+        // finally 里用启动时捕获的引用发 Complete：旧实现捕获 Idle 值会被误拒
+        assertTrue(captured.apply(Event.Complete))
+        assertEquals(State.Done, holder.state)
+    }
+
+    @Test fun `holder完成后再启动再取消应走通`() {
+        val holder = TaskStateHolder()
+        assertTrue(holder.apply(Event.Start))
+        assertTrue(holder.apply(Event.Complete))
+        assertTrue(holder.apply(Event.Start))
+        assertTrue(holder.apply(Event.CancelRequest))
+        assertTrue(holder.apply(Event.CancelConfirmed))
+        assertEquals(State.Cancelled, holder.state)
+    }
+
+    @Test fun `holder非法迁移应拒绝且不改状态`() {
+        val holder = TaskStateHolder()
+        assertFalse(holder.apply(Event.Complete))
+        assertEquals(State.Idle, holder.state)
+    }
+}
+
+/** FGS 引用计数规格测试（审查 P2-1）：token 配对释放。 */
+class FgsRefCounterTest {
+
+    @Test fun `最后一个token释放才应停服务`() {
+        val counter = FgsRefCounter()
+        val a = counter.acquire()
+        val b = counter.acquire()
+        assertFalse(counter.release(a))
+        assertEquals(1, counter.activeCount())
+        assertTrue(counter.release(b))
+        assertEquals(0, counter.activeCount())
+    }
+
+    @Test fun `重复释放同一token不得减他人计数`() {
+        val counter = FgsRefCounter()
+        val a = counter.acquire()
+        val b = counter.acquire()
+        assertFalse(counter.release(a))
+        assertFalse(counter.release(a))
+        assertEquals(1, counter.activeCount())
+        assertTrue(counter.release(b))
+    }
+
+    @Test fun `未知token释放应忽略不归零`() {
+        val counter = FgsRefCounter()
+        counter.acquire()
+        assertFalse(counter.release(9999))
+        assertEquals(1, counter.activeCount())
+    }
 }
