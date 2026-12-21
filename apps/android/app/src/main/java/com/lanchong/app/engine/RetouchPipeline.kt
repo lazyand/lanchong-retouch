@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
+import com.lanchong.app.data.ExportSizePolicy
 import com.lanchong.app.data.ImageStore
 import com.lanchong.app.data.ModelStore
 import com.lanchong.app.data.SettingsStore
@@ -73,7 +74,7 @@ object RetouchPipeline {
      * 尺寸走 ExportSizePolicy（全仓唯一取整规则）。
      */
     private fun scaleDownMaxDim(src: Bitmap, maxDim: Int): Bitmap {
-        val target = com.lanchong.app.data.ExportSizePolicy.cappedSize(
+        val target = ExportSizePolicy.cappedSize(
             src.width, src.height, maxDim
         )
         if (!target.capped) return src
@@ -131,10 +132,11 @@ object RetouchPipeline {
             ?: throw RetouchException("缺少 LLM 权重（.gguf），请到设置页导入权重包。")
 
         onStage("正在读取照片…")
-        var renderBitmap = timed("读取") {
+        val loaded = timed("读取") {
             ImageStore.loadPreview(context, uri, EXPORT_MAX_DIM, fullSize = true)
         } ?: throw RetouchException("这张照片无法解码（格式不受支持），请换一张试试。")
-        val exportCapped = ImageStore.lastLoadCapped
+        var renderBitmap = loaded.bitmap
+        val exportCapped = loaded.capped
         checkCancel()
 
         // 智能构图（FrameLite，先裁后调，三模式通用）：失败/未导入一律
