@@ -77,7 +77,7 @@ main ────●────────●────────●──
 
 ### 范围（可选，建议填）
 
-用应用或模块名：`android`、`macos`、`tools`、`docs`、`deps`、`ci`。
+用应用或模块名：`android`、`tools`、`docs`、`deps`、`ci`。
 
 ### 描述
 
@@ -97,7 +97,7 @@ Closes #37
 ```
 
 ```
-fix(macos): 修复 int8 权重加载时张量形状不匹配
+fix(android): 修复 int8 权重加载时张量形状不匹配
 
 BREAKING CHANGE: 权重目录需重新按 docs/model-policy.md 转换。
 ```

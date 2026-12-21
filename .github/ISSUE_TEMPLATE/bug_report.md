@@ -8,7 +8,6 @@ assignees: ''
 
 ## 环境
 
-- 端：Android / macOS
 - 设备型号：（如 小米 14）
 - 系统版本：（如 Android 15 / HyperOS 2.0）
 - 应用版本：（如 v2.2，设置页可查）

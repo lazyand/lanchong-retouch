@@ -3,8 +3,8 @@
 把官方权重转成 app 导入的三个 zip 包。脚本均在各自目录内运行，
 输入文件放脚本同目录，路径可用环境变量/参数覆盖，无本地绝对路径。
 
-> 本目录从 `apps/android/tools/` 提升到仓库根目录，作为**跨端共享**资产：
-> Android 端用这些脚本产出导入包，macOS 端与未来平台也复用同一套转换逻辑。
+> 本目录从 `apps/android/tools/` 提升到仓库根目录。
+> Android 端用这些脚本产出导入包。
 > 生成的权重包放仓库根目录 `models/`（已忽略），产物与许可策略见
 > [docs/model-policy.md](../docs/model-policy.md)。
 

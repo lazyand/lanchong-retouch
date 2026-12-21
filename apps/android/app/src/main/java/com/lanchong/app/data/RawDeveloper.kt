@@ -6,8 +6,6 @@ import android.net.Uri
 import android.util.Log
 import com.homesoft.photo.libraw.LibRaw
 import com.lanchong.app.service.DiagLog
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
  * RAW 显影原型（LibRaw 0.21.2，经 AndroidLibRaw 2.0.7 JNI 动态链接，
@@ -33,6 +31,9 @@ import kotlin.math.roundToInt
 object RawDeveloper {
 
     private const val TAG = "RawDeveloper"
+
+    /** 显影结果：图与是否因长边超 maxDim 被缩小随返回值走，不用全局标志。 */
+    data class DevelopResult(val bitmap: Bitmap, val capped: Boolean)
 
     /** 只读文件头 32 字节判断是否为 RAW。读不到/太短一律按非 RAW 处理。 */
     fun isRaw(context: Context, uri: Uri): Boolean {
@@ -93,7 +94,7 @@ object RawDeveloper {
      * 阻塞 IO+计算，须在后台线程调用。注意：预览与调色各调一次，
      * 原型阶段不做缓存，真机耗时待测。
      */
-    fun develop(context: Context, uri: Uri, maxDim: Int, fullSize: Boolean = false): Bitmap? {
+    fun develop(context: Context, uri: Uri, maxDim: Int, fullSize: Boolean = false): DevelopResult? {
         val t0 = System.nanoTime()
         return try {
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
@@ -128,12 +129,12 @@ object RawDeveloper {
                 // API>=29 返回 HARDWARE Bitmap，流水线 getPixels 会抛异常。
                 libRaw.getMutableBitmap(Bitmap.Config.ARGB_8888)
             } ?: return fail(context, "LibRaw 显影返回空")
-            val scaled = scaleDown(bitmap, maxDim)
+            val (scaled, capped) = scaleDown(bitmap, maxDim)
             val ms = (System.nanoTime() - t0) / 1_000_000
             val msg = "RAW 显影成功 ${scaled.width}x${scaled.height} 耗时 ${ms}ms（LibRaw ${if (fullSize) "全尺寸" else "半尺寸"}）"
             Log.i(TAG, msg)
             DiagLog.log(context, msg)
-            scaled
+            DevelopResult(scaled, capped)
         } catch (e: Exception) {
             fail(context, "RAW 显影异常 ${e.javaClass.simpleName}: ${e.message}")
         } catch (e: LinkageError) {
@@ -142,20 +143,18 @@ object RawDeveloper {
         }
     }
 
-    private fun fail(context: Context, reason: String): Bitmap? {
+    private fun fail(context: Context, reason: String): DevelopResult? {
         Log.w(TAG, "$reason，回退内嵌预览图")
         DiagLog.log(context, "$reason，回退内嵌预览图（基于预览图）")
         return null
     }
 
-    private fun scaleDown(bitmap: Bitmap, maxDim: Int): Bitmap {
-        val longEdge = max(bitmap.width, bitmap.height)
-        if (maxDim <= 0 || longEdge <= maxDim) return bitmap
-        val scale = maxDim.toFloat() / longEdge
-        val w = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
-        val h = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+    /** 尺寸走 ExportSizePolicy（与普通解码同一取整规则），capped 随返回值走。 */
+    private fun scaleDown(bitmap: Bitmap, maxDim: Int): Pair<Bitmap, Boolean> {
+        val target = ExportSizePolicy.cappedSize(bitmap.width, bitmap.height, maxDim)
+        if (!target.capped) return bitmap to false
+        val scaled = Bitmap.createScaledBitmap(bitmap, target.width, target.height, true)
         if (scaled !== bitmap) bitmap.recycle()
-        return scaled
+        return scaled to true
     }
 }

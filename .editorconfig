@@ -15,16 +15,16 @@ max_line_length = 120
 [*.{kt,kts,java,c,cc,cpp,h,hpp}]
 indent_size = 4
 
-# Swift / Python / Shell / YAML
-[*.{swift,py,sh,bash,yml,yaml}]
+# Python / Shell / YAML
+[*.{py,sh,bash,yml,yaml}]
 indent_size = 4
 
 # Gradle Kotlin DSL
 [*.gradle.kts]
 indent_size = 4
 
-# JSON / XML / plist / 工程文件
-[*.{json,xml,plist,entitlements,xcconfig,pbxproj,xcscheme}]
+# JSON / XML
+[*.{json,xml}]
 indent_size = 2
 trim_trailing_whitespace = false
 

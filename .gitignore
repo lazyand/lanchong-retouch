@@ -13,8 +13,6 @@ models/
 *.mnn
 *.onnx
 *.safetensors
-*.mlmodel
-*.mlpackage/
 *.pt
 *.pth
 *.bin
@@ -27,10 +25,6 @@ models/
 artifacts/
 *.apk
 *.aab
-*.ipa
-*.dmg
-*.pkg
-*.app/
 
 # --------------------------------------------------------------------------
 # Android
@@ -57,24 +51,6 @@ apps/android/app/src/main/jniLibs/arm64-v8a/liblanchong_jni.so
 apps/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
 # llama.cpp 源码（体积大，按需本地放置）
 apps/android/third_party/
-
-# --------------------------------------------------------------------------
-# macOS / Xcode
-# --------------------------------------------------------------------------
-apps/macos/VeraRetouchCore/model/
-xcuserdata/
-*.xcuserstate
-*.xcscmblueprint
-*.xccheckout
-DerivedData/
-build/
-*.hmap
-*.ipa
-*.dSYM.zip
-*.dSYM
-.swiftpm/
-apps/macos/.build/
-apps/macos/Package.resolved.lock
 
 # --------------------------------------------------------------------------
 # Python（tools/ 下的权重转换脚本）

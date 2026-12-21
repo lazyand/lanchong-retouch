@@ -29,8 +29,9 @@ import com.lanchong.app.R
  *
  * 类型 specialUse（本地 AI 图片处理，manifest property 已说明用途）。
  * 从前台点击「开始调色」时启动，符合 Android 14+ FGS 启动限制。
- * 不申请 POST_NOTIFICATIONS：无通知权限时通知不显示，但服务照常运行
- * （用户可在系统设置里可选开启，设置页已注明）。
+ * 通知权限由 App 在开始调色前申请（POST_NOTIFICATIONS）；无权限时
+ * 通知不显示，但服务照常运行。保证边界见规格清单「后台保活」节：
+ * 进程存活期间切后台/息屏跑完，划掉任务/进程被杀不保证恢复。
  *
  * 服务期间另持 partial WakeLock：黑屏/息屏也保 CPU 推理推进（用户实测
  * 无 FGS 时切后台或黑屏即被 HyperOS 冻结/限流、计时走但无进展）；
@@ -99,14 +100,22 @@ class ProcessingService : Service() {
 
         @Volatile
         private var running = false
+        // 引用计数：多个任务共用一个 FGS，先结束者不得停掉他人的保活；
+        // start 成功发 token、stop 凭 token 释放，归零才真正停服务。
+        // 完成通知文案攒到最后一次 stop 再发。
+        private val refCounter = FgsRefCounter()
+        private var pendingDoneText: String? = null
         private var lastStage: String? = null
         private var lastUpdateElapsed = 0L
         private var pendingStage: String? = null
         private val handler = Handler(Looper.getMainLooper())
 
-        /** 前台点击开始时调用。启动失败不挡推理（退回旧行为），仅记日志。 */
+        /**
+         * 前台点击开始时调用。成功返回引用 token（stop 时凭此释放），
+         * 失败返回 null 不计数、不挡推理（退回旧行为），仅记日志。
+         */
         @Synchronized
-        fun start(context: Context, stage: String): Boolean {
+        fun start(context: Context, stage: String): Int? {
             val app = context.applicationContext
             ensureChannel(app)
             running = true
@@ -122,13 +131,14 @@ class ProcessingService : Service() {
             DiagLog.log(app, "FGS start 请求 stage=$stage 通知权限=$notifGranted 电池优化豁免=$batteryFree")
             return try {
                 ContextCompat.startForegroundService(app, intent)
-                DiagLog.log(app, "FGS startForegroundService 调用成功")
-                true
+                val token = refCounter.acquire()
+                DiagLog.log(app, "FGS startForegroundService 调用成功 refCount=${refCounter.activeCount()}")
+                token
             } catch (t: Throwable) {
-                running = false
+                if (refCounter.activeCount() == 0) running = false
                 DiagLog.log(app, "FGS 启动失败: ${t.javaClass.simpleName} ${t.message}")
                 Log.w(TAG, "前台服务启动失败", t)
-                false
+                null
             }
         }
 
@@ -164,7 +174,7 @@ class ProcessingService : Service() {
             lastStage = stage
             lastUpdateElapsed = now
             val nm = app.getSystemService(NotificationManager::class.java)
-            // 无 POST_NOTIFICATIONS 权限时 notify 静默不显示，服务不受影响
+            // 无通知权限时 notify 静默不显示，服务不受影响
             nm?.notify(NOTIFICATION_ID, buildNotification(app, stage))
         }
 
@@ -174,17 +184,31 @@ class ProcessingService : Service() {
          * （点击回 app、可滑动消除；无通知权限时静默不显示）。
          */
         @Synchronized
-        fun stop(context: Context, doneText: String? = null) {
+        fun stop(context: Context, doneText: String? = null, token: Int? = null) {
+            // 无 token（start 失败）或 token 已释放：不减他人计数、不停服务
+            if (token == null) {
+                DiagLog.log(context, "FGS stop 无 token（启动未成功），忽略")
+                return
+            }
+            if (doneText != null) pendingDoneText = doneText
+            val shouldStop = refCounter.release(token)
+            if (!shouldStop) {
+                // 还有任务在用 FGS（或重复 stop）：只减自己的计数，不停服务
+                DiagLog.log(context, "FGS stop 减计数 refCount=${refCounter.activeCount()}，服务继续")
+                return
+            }
             val wasRunning = running
             running = false
             pendingStage = null
             lastStage = null
             handler.removeCallbacksAndMessages(null)
-            if (wasRunning && doneText != null) {
+            val done = pendingDoneText
+            pendingDoneText = null
+            if (wasRunning && done != null) {
                 val app = context.applicationContext
                 ensureChannel(app)
                 app.getSystemService(NotificationManager::class.java)
-                    ?.notify(DONE_NOTIFICATION_ID, buildDoneNotification(app, doneText))
+                    ?.notify(DONE_NOTIFICATION_ID, buildDoneNotification(app, done))
             }
             runCatching {
                 context.applicationContext.stopService(
@@ -252,3 +276,4 @@ class ProcessingService : Service() {
         }
     }
 }
+

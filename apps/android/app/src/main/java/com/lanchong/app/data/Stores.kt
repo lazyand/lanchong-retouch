@@ -22,13 +22,11 @@ import java.util.Locale
 object ImageStore {
 
     /**
-     * 最近一次 loadPreview 的来源标注（界面小字 + 日志用）：
-     * RAW 显影成功 / RAW 回退内嵌预览时非空，非 RAW 为 null。
-     * 原型阶段为单值状态，预览与调色先后调用以最后一次为准。
+     * 加载结果（规格「导出尺寸」）：图、来源标注（RAW 显影/回退内嵌预览，
+     * 非 RAW 为 null）、是否因长边超 maxDim 被缩小，全部随返回值走。
+     * 不用全局单值标志——预览解码与调色流水线并发时不会串话（审查 P2-2）。
      */
-    @Volatile
-    var lastLoadNote: String? = null
-        private set
+    data class LoadResult(val bitmap: Bitmap, val note: String?, val capped: Boolean)
 
     /**
      * 解码预览图：最长边不超过 maxDim，自然比例不拉伸。失败返回 null。
@@ -38,65 +36,68 @@ object ImageStore {
      */
     fun loadPreview(
         context: Context, uri: Uri, maxDim: Int = 1600, fullSize: Boolean = false
-    ): Bitmap? {
+    ): LoadResult? {
+        var note: String? = null
         if (RawDeveloper.isRaw(context, uri)) {
             // fullSize=true 为调色/导出路径：全尺寸显影，半尺寸只用于首页预览
             val developed = RawDeveloper.develop(context, uri, maxDim, fullSize)
             if (developed != null) {
-                lastLoadNote = if (fullSize) "RAW 显影（LibRaw 全尺寸）" else "RAW 显影（LibRaw 半尺寸预览）"
-                return developed
+                val rawNote = if (fullSize) "RAW 显影（LibRaw 全尺寸）" else "RAW 显影（LibRaw 半尺寸预览）"
+                return LoadResult(developed.bitmap, rawNote, developed.capped)
             }
-            lastLoadNote = "RAW 显影失败，基于内嵌预览图"
+            note = "RAW 显影失败，基于内嵌预览图"
             // 落入下方原路径：BitmapFactory 对 RAW 自动提取内嵌 JPEG 预览
-        } else {
-            lastLoadNote = null
         }
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val capped = ExportSizePolicy.cappedSize(
+            bounds.outWidth, bounds.outHeight, maxDim
+        ).capped
         // 采样只作内存保护：fullSize（调色/导出）不做 2 的幂次减半，
         // 全尺寸解码后由下方 smoothScale 平滑缩到 maxDim 上限，避免
         // 长边 8191 全尺寸、8192 突然减半的悬崖。预览路径同理平滑缩放。
-        var sample = 1
-        if (!fullSize) {
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDim) sample *= 2
-        }
+        val sample = if (fullSize) 1 else ExportSizePolicy.sampleSize(
+            bounds.outWidth, bounds.outHeight, maxDim
+        )
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = resolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
         } ?: return null
-        val rotation = try {
+        // EXIF 8 种方向全处理（旋转+镜像，OrientationPolicy 规格缺口 6）
+        val transform = try {
             resolver.openInputStream(uri)?.use { input ->
-                when (ExifInterface(input).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } ?: 0f
+                OrientationPolicy.transform(
+                    ExifInterface(input).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                    )
+                )
+            } ?: OrientationPolicy.Transform(0f, false)
         } catch (e: Exception) {
-            0f
+            OrientationPolicy.Transform(0f, false)
         }
-        val oriented = if (rotation == 0f) bitmap else {
-            val matrix = Matrix().apply { postRotate(rotation) }
+        val oriented = if (transform.rotationDegrees == 0f && !transform.flipHorizontal) bitmap else {
+            val matrix = Matrix().apply {
+                if (transform.flipHorizontal) postScale(-1f, 1f)
+                postRotate(transform.rotationDegrees)
+            }
             val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
             if (rotated !== bitmap) bitmap.recycle()
             rotated
         }
-        return smoothScaleDown(oriented, maxDim)
+        return LoadResult(smoothScaleDown(oriented, maxDim), note, capped)
     }
 
-    /** 平滑等比缩到长边不超过 maxDim（maxDim<=0 不缩）；已不超限原样返回。 */
+    /**
+     * 平滑等比缩到长边不超过 maxDim（maxDim<=0 不缩）；已不超限原样返回。
+     * 尺寸计算走 ExportSizePolicy（全仓唯一取整规则：长边恰为 maxDim、
+     * 短边四舍五入），本函数只负责 Bitmap 缩放与回收。
+     */
     fun smoothScaleDown(bitmap: Bitmap, maxDim: Int): Bitmap {
-        val longEdge = maxOf(bitmap.width, bitmap.height)
-        if (maxDim <= 0 || longEdge <= maxDim) return bitmap
-        val scale = maxDim.toFloat() / longEdge
-        val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
-        val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val target = ExportSizePolicy.cappedSize(bitmap.width, bitmap.height, maxDim)
+        if (!target.capped) return bitmap
+        val scaled = Bitmap.createScaledBitmap(bitmap, target.width, target.height, true)
         if (scaled !== bitmap) bitmap.recycle()
         return scaled
     }
@@ -107,54 +108,9 @@ object ImageStore {
         val row = IntArray(bitmap.width)
         for (y in 0 until bitmap.height) {
             bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
-            for (p in row) if ((p ushr 24) < 0xFF) return true
+            if (ExportSizePolicy.hasTransparentArgb(row)) return true
         }
         return false
-    }
-
-    /**
-     * 保存副本到 Pictures/懒虫调色，永不覆盖原图。
-     * 引擎未接入时保存的是原图字节副本（界面已明确标注占位），不假装调色。
-     * 返回新文件的 Uri，失败返回 null。
-     */
-    fun saveCopy(context: Context, source: Uri): Uri? {
-        val resolver = context.contentResolver
-        val mime = resolver.getType(source) ?: "image/jpeg"
-        val ext = when (mime) {
-            "image/png" -> "png"
-            "image/webp" -> "webp"
-            "image/heic" -> "heic"
-            "image/heif" -> "heif"
-            else -> "jpg"
-        }
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "lanchong_$stamp.$ext")
-            put(MediaStore.Images.Media.MIME_TYPE, mime)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/懒虫调色"
-                )
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-        }
-        val target = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return null
-        return try {
-            val input = resolver.openInputStream(source) ?: throw IllegalStateException("无法读取原图")
-            val output = resolver.openOutputStream(target) ?: throw IllegalStateException("无法写入副本")
-            input.use { ins -> output.use { outs -> ins.copyTo(outs, 64 * 1024) } }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(target, values, null, null)
-            }
-            target
-        } catch (e: Exception) {
-            runCatching { resolver.delete(target, null, null) }
-            null
-        }
     }
 
     /**
@@ -268,8 +224,13 @@ object SettingsStore {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** 类型损坏存值兜底（审计 P1-8）：ClassCastException 回退默认值不崩。 */
+    private fun <T> safe(fallback: T, read: () -> T): T =
+        ThemeGuard.safePref(fallback, read)
+
     fun prompt(context: Context): String =
-        prefs(context).getString(KEY_PROMPT, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_PROMPT
+        safe<String?>(null) { prefs(context).getString(KEY_PROMPT, null) }
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_PROMPT
 
     fun setPrompt(context: Context, value: String) {
         prefs(context).edit().putString(KEY_PROMPT, value.trim()).apply()
@@ -280,54 +241,85 @@ object SettingsStore {
     }
 
     fun theme(context: Context): String =
-        prefs(context).getString(KEY_THEME, "light") ?: "light"
+        ThemeGuard.normalize(
+            safe<String?>(null) { prefs(context).getString(KEY_THEME, null) }
+        )
 
     fun setTheme(context: Context, value: String) {
         prefs(context).edit().putString(KEY_THEME, value).apply()
     }
 
-    // ---- 主题防锁死守卫 ----
-    // 非浅色主题启动时先同步落一个「启动未确认」标记，首帧稳定后清除。
-    // 若上次启动标记还在（崩溃/被杀在渲染完成前），本次启动自动回退浅色，
-    // 保证任何主题都不能把用户锁在门外。commit() 同步落盘，崩溃也不丢。
-    private const val KEY_LAUNCH_PENDING = "theme_launch_pending"
+    // ---- 主题防锁死守卫（规格见 ThemeGuard）----
+    // 坏值自愈改写；单次未确认（被杀/强停）不重置，连续两次未确认
+    // （崩溃循环）才回退浅色；崩溃兜底仅限启动未确认期。
+    private const val KEY_LAUNCH_PENDING = "theme_launch_pending" // 旧版布尔标记，迁移用
+    private const val KEY_LAUNCH_UNCONFIRMED = "theme_launch_unconfirmed"
 
-    /** 返回 true 表示上次启动未确认、已回退浅色。MainActivity.onCreate 最早期调用。 */
+    @Volatile private var launchConfirmed = false
+
+    /**
+     * MainActivity.onCreate 最早期调用。返回 true 表示已回退/自愈为浅色。
+     * 类型损坏（主题存成 Int/Boolean 等）在守卫判定前接住：safe 读取
+     * 回退 null 走自愈改写；任何意外异常也自愈为浅色，绝不让守卫
+     * 本身成为每次启动必崩的锁死源（审计 P1-8）。
+     */
     fun beginLaunchGuard(context: Context): Boolean {
-        val p = prefs(context)
-        val pending = p.getBoolean(KEY_LAUNCH_PENDING, false)
-        if (pending) {
-            p.edit().putString(KEY_THEME, "light")
-                .putBoolean(KEY_LAUNCH_PENDING, false).commit()
-            return true
+        return try {
+            val p = prefs(context)
+            val raw = safe<String?>(null) { p.getString(KEY_THEME, null) }
+            // 旧版布尔标记迁移为计数 1
+            var unconfirmed = safe(-1) { p.getInt(KEY_LAUNCH_UNCONFIRMED, -1) }
+            if (unconfirmed < 0) {
+                unconfirmed = if (safe(false) { p.getBoolean(KEY_LAUNCH_PENDING, false) }) 1 else 0
+            }
+            val (action, nextCount) = ThemeGuard.decideLaunch(raw, unconfirmed)
+            val e = p.edit().remove(KEY_LAUNCH_PENDING)
+                .putInt(KEY_LAUNCH_UNCONFIRMED, nextCount)
+            if (action != ThemeGuard.LaunchAction.KEEP) {
+                e.putString(KEY_THEME, ThemeGuard.FALLBACK)
+            }
+            e.commit()
+            launchConfirmed =
+                action != ThemeGuard.LaunchAction.KEEP || raw == ThemeGuard.FALLBACK
+            action != ThemeGuard.LaunchAction.KEEP
+        } catch (e: Exception) {
+            runCatching {
+                prefs(context).edit()
+                    .putString(KEY_THEME, ThemeGuard.FALLBACK)
+                    .putInt(KEY_LAUNCH_UNCONFIRMED, 0)
+                    .remove(KEY_LAUNCH_PENDING)
+                    .commit()
+            }
+            launchConfirmed = true
+            true
         }
-        if (theme(context) != "light") {
-            p.edit().putBoolean(KEY_LAUNCH_PENDING, true).commit()
-        }
-        return false
     }
 
     fun markLaunchOk(context: Context) {
-        prefs(context).edit().putBoolean(KEY_LAUNCH_PENDING, false).apply()
+        launchConfirmed = true
+        runCatching {
+            prefs(context).edit().putInt(KEY_LAUNCH_UNCONFIRMED, 0).apply()
+        }
     }
 
-    /** 崩溃兜底：未捕获异常时同步把主题重置浅色，下次启动必能进。 */
+    /** 崩溃兜底：仅启动未确认期重置主题；稳定后崩溃不丢偏好。 */
     fun resetThemeOnCrash(context: Context) {
+        if (!ThemeGuard.shouldResetOnCrash(launchConfirmed)) return
         runCatching {
-            prefs(context).edit().putString(KEY_THEME, "light")
-                .putBoolean(KEY_LAUNCH_PENDING, false).commit()
+            prefs(context).edit().putString(KEY_THEME, ThemeGuard.FALLBACK)
+                .putInt(KEY_LAUNCH_UNCONFIRMED, 0).commit()
         }
     }
 
     fun translate(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_TRANSLATE, true)
+        safe(true) { prefs(context).getBoolean(KEY_TRANSLATE, true) }
 
     fun setTranslate(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_TRANSLATE, value).apply()
     }
 
     fun jpegQuality(context: Context): Int =
-        prefs(context).getInt(KEY_QUALITY, 95).coerceIn(70, 100)
+        safe(95) { prefs(context).getInt(KEY_QUALITY, 95) }.coerceIn(70, 100)
 
     fun setJpegQuality(context: Context, value: Int) {
         prefs(context).edit().putInt(KEY_QUALITY, value.coerceIn(70, 100)).apply()
@@ -335,7 +327,7 @@ object SettingsStore {
 
     /** 智能构图（FrameLite 先裁后调）开关，默认开；模型未导入时自动降级不裁。 */
     fun smartCrop(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_SMART_CROP, true)
+        safe(true) { prefs(context).getBoolean(KEY_SMART_CROP, true) }
 
     fun setSmartCrop(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_SMART_CROP, value).apply()
@@ -343,7 +335,7 @@ object SettingsStore {
 
     /** 预览 LUT 精度（调色结果图烘焙档位），默认 33；非法存值回退默认。 */
     fun lutPreviewSize(context: Context): Int =
-        prefs(context).getInt(KEY_LUT_PREVIEW, DEFAULT_LUT_PREVIEW)
+        safe(DEFAULT_LUT_PREVIEW) { prefs(context).getInt(KEY_LUT_PREVIEW, DEFAULT_LUT_PREVIEW) }
             .takeIf { it in LUT_SIZES } ?: DEFAULT_LUT_PREVIEW
 
     fun setLutPreviewSize(context: Context, value: Int) {
@@ -353,7 +345,7 @@ object SettingsStore {
 
     /** 导出 LUT 精度（保存/分享时重新烘焙档位），默认 65；非法存值回退默认。 */
     fun lutExportSize(context: Context): Int =
-        prefs(context).getInt(KEY_LUT_EXPORT, DEFAULT_LUT_EXPORT)
+        safe(DEFAULT_LUT_EXPORT) { prefs(context).getInt(KEY_LUT_EXPORT, DEFAULT_LUT_EXPORT) }
             .takeIf { it in LUT_SIZES } ?: DEFAULT_LUT_EXPORT
 
     fun setLutExportSize(context: Context, value: Int) {
@@ -418,12 +410,13 @@ object ModelStore {
      * 只接受 .gguf；先写临时文件再改名，失败不破坏已有翻译模型。
      */
     fun importTranslateModel(context: Context, uri: Uri): File? {
-        val name = displayName(context, uri)
-        if (!name.endsWith(".gguf", true)) return null
         val dir = translateDir(context)
         val tmp = File(dir, "$TRANSLATE_GGUF.importing")
         val dest = File(dir, TRANSLATE_GGUF)
         return try {
+            // displayName 查询也可能抛（权限失效等），一并接住不闪退
+            val name = displayName(context, uri)
+            if (!name.endsWith(".gguf", true)) return null
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("无法读取所选文件")
             input.use { ins -> tmp.outputStream().use { outs -> ins.copyTo(outs, 256 * 1024) } }
@@ -451,44 +444,27 @@ object ModelStore {
         for (name in com.lanchong.app.translate.OpusTranslator.FILES) {
             runCatching { File(translateDir(context), name).delete() }
         }
+        // 清旧清单：清单描述的是已删的包，留着会误判下一包兼容性
+        deleteManifest(translateDir(context))
     }
 
     // ---- OPUS-MT 专用 NMT 翻译包（v1.4，优先于旧 GGUF 翻译模型）----
 
     /** OPUS-MT 翻译包是否已完整导入。 */
     fun opusTranslateReady(context: Context): Boolean =
-        com.lanchong.app.translate.OpusTranslator.isReady(translateDir(context))
+        com.lanchong.app.translate.OpusTranslator.isReady(translateDir(context)) &&
+            manifestStatus(translateDir(context), "translate") !=
+            WeightManifestPolicy.Status.Incompatible
 
     /**
-     * 导入 OPUS-MT 翻译包 zip：只解压四件套文件到 translate/ 目录，
-     * 逐个临时文件改名。返回成功导入的文件名列表。
+     * 导入 OPUS-MT 翻译包 zip：只解压四件套文件到 translate/ 目录。
+     * 暂存式导入（见 importZipStaged）：损坏 zip 不动原有模型。
      */
-    fun importOpusTranslateZip(context: Context, uri: Uri): List<String> {
-        val dir = translateDir(context)
+    fun importOpusTranslateZip(context: Context, uri: Uri): ImportResult {
         val wanted = com.lanchong.app.translate.OpusTranslator.FILES.toSet()
-        val imported = mutableListOf<String>()
-        val input = context.contentResolver.openInputStream(uri) ?: return emptyList()
-        ZipInputStream(input.buffered()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                val base = entry.name.substringAfterLast('/')
-                if (!entry.isDirectory && base in wanted) {
-                    val tmp = File(dir, "$base.importing")
-                    val dest = File(dir, base)
-                    try {
-                        tmp.outputStream().use { outs -> zip.copyTo(outs, 256 * 1024) }
-                        if (dest.exists()) dest.delete()
-                        if (tmp.renameTo(dest)) imported += base
-                        else runCatching { tmp.delete() }
-                    } catch (e: Exception) {
-                        runCatching { if (tmp.exists()) tmp.delete() }
-                    }
-                }
-                zip.closeEntry()
-                entry = zip.nextEntry
-            }
+        return importZipStaged(context, uri, translateDir(context)) { base, isDir ->
+            if (!isDir && base in wanted) base else null
         }
-        return imported
     }
 
     // ---- FrameLite 智能构图模型（v1.9，可选；缺失时降级不裁，不进 REQUIRED 门禁）----
@@ -512,7 +488,9 @@ object ModelStore {
 
     /** 构图模型两件套是否齐全。 */
     fun frameliteReady(context: Context): Boolean =
-        frameliteLlmFile(context) != null && frameliteMmprojFile(context) != null
+        frameliteLlmFile(context) != null && frameliteMmprojFile(context) != null &&
+            manifestStatus(frameliteDir(context), "framelite") !=
+            WeightManifestPolicy.Status.Incompatible
 
     /** 设置页展示用：已导入构图模型总大小（字节），未导入为 0。 */
     fun frameliteBytes(context: Context): Long {
@@ -524,48 +502,46 @@ object ModelStore {
     /**
      * 导入 FrameLite 构图模型包 zip：白名单两件套解压到 framelite/ 子目录。
      * 条目名映射：固定槽位名直接认；其余含 "mmproj" 的 .gguf 进 mmproj 槽位，
-     * 含 "framelite" 的 .gguf 进语言槽位。逐个临时文件改名，失败不留半成品。
-     * 返回成功导入的槽位文件名列表。
+     * 含 "framelite" 的 .gguf 进语言槽位。暂存式导入，损坏不动原有模型。
      */
-    fun importFrameliteZip(context: Context, uri: Uri): List<String> {
-        val dir = frameliteDir(context)
-        val imported = mutableListOf<String>()
-        val input = context.contentResolver.openInputStream(uri) ?: return emptyList()
-        ZipInputStream(input.buffered()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                val base = entry.name.substringAfterLast('/')
-                val slot = when {
-                    entry.isDirectory || !base.endsWith(".gguf", true) -> null
-                    base.equals(FRAMELITE_MMPROJ, true) ||
-                        base.contains("mmproj", true) -> FRAMELITE_MMPROJ
-                    base.equals(FRAMELITE_LLM, true) ||
-                        base.contains("framelite", true) -> FRAMELITE_LLM
-                    else -> null
-                }
-                if (slot != null) {
-                    val tmp = File(dir, "$slot.importing")
-                    val dest = File(dir, slot)
-                    try {
-                        tmp.outputStream().use { outs -> zip.copyTo(outs, 256 * 1024) }
-                        if (dest.exists()) dest.delete()
-                        if (tmp.renameTo(dest)) imported += slot
-                        else runCatching { tmp.delete() }
-                    } catch (e: Exception) {
-                        runCatching { if (tmp.exists()) tmp.delete() }
-                    }
-                }
-                zip.closeEntry()
-                entry = zip.nextEntry
+    fun importFrameliteZip(context: Context, uri: Uri): ImportResult =
+        importZipStaged(context, uri, frameliteDir(context)) { base, isDir ->
+            when {
+                isDir || !base.endsWith(".gguf", true) -> null
+                base.equals(FRAMELITE_MMPROJ, true) ||
+                    base.contains("mmproj", true) -> FRAMELITE_MMPROJ
+                base.equals(FRAMELITE_LLM, true) ||
+                    base.contains("framelite", true) -> FRAMELITE_LLM
+                else -> null
             }
         }
-        return imported
-    }
 
     fun deleteFrameliteModel(context: Context) {
         runCatching { File(frameliteDir(context), FRAMELITE_LLM).delete() }
         runCatching { File(frameliteDir(context), FRAMELITE_MMPROJ).delete() }
         runCatching { File(frameliteDir(context), "name.txt").delete() }
+        deleteManifest(frameliteDir(context))
+    }
+
+    /** 删除调色包全部权重（含 Q4 备选 GGUF）与旧清单。 */
+    fun deleteRetouchModel(context: Context) {
+        val dir = modelsDir(context)
+        for ((name, _, _) in REQUIRED) {
+            runCatching { File(dir, name).delete() }
+        }
+        runCatching { File(dir, GGUF_Q4).delete() }
+        deleteManifest(dir)
+    }
+
+    /**
+     * 模型管理页逐个删文件：删的是调色包目录里的文件时同步清旧清单，
+     * 清单不再为残缺/混版的包背书。
+     */
+    fun deleteModelFile(context: Context, file: File) {
+        val inModelsDir = file.parentFile?.absolutePath ==
+            modelsDir(context).absolutePath
+        runCatching { file.delete() }
+        if (inModelsDir) deleteManifest(modelsDir(context))
     }
 
     /** 缺失或不完整的必需文件（GGUF 槽位有任意合格 .gguf 即算齐）。 */
@@ -581,40 +557,144 @@ object ModelStore {
         }
     }
 
-    fun isComplete(context: Context): Boolean = missingFiles(context).isEmpty()
+    /** 权重清单状态（规格缺口 5）：无清单 Legacy 兼容，不兼容判未就绪。 */
+    fun manifestStatus(dir: File, pack: String): WeightManifestPolicy.Status {
+        val f = File(dir, WeightManifestPolicy.MANIFEST_NAME)
+        val text = if (f.isFile) runCatching { f.readText() }.getOrNull() else null
+        return WeightManifestPolicy.status(text, pack)
+    }
+
+    fun writeManifest(dir: File, pack: String, packVersion: String, appVersion: String) {
+        runCatching {
+            File(dir, WeightManifestPolicy.MANIFEST_NAME).writeText(
+                WeightManifestPolicy.build(pack, packVersion, appVersion)
+            )
+        }
+    }
+
+    fun deleteManifest(dir: File) {
+        runCatching { File(dir, WeightManifestPolicy.MANIFEST_NAME).delete() }
+    }
+
+    private fun packDir(context: Context, pack: String): File = when (pack) {
+        "framelite" -> frameliteDir(context)
+        "translate" -> translateDir(context)
+        else -> modelsDir(context)
+    }
+
+    /** 该包清单是否与当前 App 不兼容（文件齐全但版本不对，UI 须明说）。 */
+    fun manifestIncompatible(context: Context, pack: String): Boolean =
+        manifestStatus(packDir(context, pack), pack) ==
+            WeightManifestPolicy.Status.Incompatible
 
     /**
-     * 导入权重包 zip：只解压 .mnn/.gguf 条目（取文件名，忽略目录层级），
-     * 逐个写临时文件再改名，避免半成品冒充已导入。返回成功导入的文件名列表。
+     * 就绪判定唯一入口（审计 P1-6）：文件齐全且清单不兼容才算就绪。
+     * UI/流水线一律走这里（或 retouch 的 [isComplete]），不许再拿
+     * missingFiles().isEmpty() 当就绪——那会绕过清单放行不兼容权重。
      */
-    fun importWeightsZip(context: Context, uri: Uri): List<String> {
-        val dir = modelsDir(context)
-        val imported = mutableListOf<String>()
-        val input = context.contentResolver.openInputStream(uri) ?: return emptyList()
-        ZipInputStream(input.buffered()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                val base = entry.name.substringAfterLast('/')
-                if (!entry.isDirectory &&
-                    (base.endsWith(".mnn", true) || base.endsWith(".gguf", true))
-                ) {
-                    val safe = base.replace(Regex("""[/\\:*?"<>|]"""), "_")
-                    val tmp = File(dir, "$safe.importing")
-                    val dest = File(dir, safe)
-                    try {
-                        tmp.outputStream().use { outs -> zip.copyTo(outs, 256 * 1024) }
-                        if (dest.exists()) dest.delete()
-                        if (tmp.renameTo(dest)) imported += safe
-                        else runCatching { tmp.delete() }
-                    } catch (e: Exception) {
-                        runCatching { if (tmp.exists()) tmp.delete() }
-                    }
-                }
-                zip.closeEntry()
-                entry = zip.nextEntry
+    fun packReady(context: Context, pack: String): Boolean = when (pack) {
+        "retouch" -> isComplete(context)
+        "framelite" -> frameliteReady(context)
+        "translate" -> opusTranslateReady(context)
+        else -> false
+    }
+
+    fun isComplete(context: Context): Boolean =
+        missingFiles(context).isEmpty() &&
+            manifestStatus(modelsDir(context), "retouch") !=
+            WeightManifestPolicy.Status.Incompatible
+
+    /**
+     * 导入权重包 zip：只解压 .mnn/.gguf 条目（取文件名，忽略目录层级）。
+     * 暂存式导入，损坏 zip 不动原有模型（见 importZipStaged）。
+     */
+    fun importWeightsZip(context: Context, uri: Uri): ImportResult =
+        importZipStaged(context, uri, modelsDir(context)) { base, isDir ->
+            if (!isDir &&
+                (base.endsWith(".mnn", true) || base.endsWith(".gguf", true))
+            ) {
+                base.replace(Regex("""[/\\:*?"<>|]"""), "_")
+            } else {
+                null
             }
         }
-        return imported
+
+    /** zip 导入结果：成功导入的槽位文件名 + 中文失败原因（成功为 null）。 */
+    data class ImportResult(val imported: List<String>, val error: String? = null)
+
+    /**
+     * 暂存式 zip 导入（审计 P1-3）：先把全部目标条目解压到 .importing
+     * 暂存文件，整包读完无误才逐个改名覆盖。损坏 zip（截断/CRC 错/
+     * 不是 zip）在暂存阶段抛错被全接住，原有模型一字不动，不会出现
+     * 半包新半包旧的混版；失败返回中文文案给 UI，不抛异常不闪退。
+     * 成功替换任一文件后清旧清单：手动导入按 Legacy 兼容，旧清单
+     * 描述的是上一包，不能为新文件背书（下载安装随后会写新清单）。
+     * [slotFor] 返回条目应落的槽位文件名，null 表示跳过该条目。
+     */
+    private fun importZipStaged(
+        context: Context,
+        uri: Uri,
+        dir: File,
+        slotFor: (base: String, isDirectory: Boolean) -> String?
+    ): ImportResult {
+        val staged = linkedMapOf<String, File>()
+        var sawEntry = false
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: return ImportResult(
+                    emptyList(),
+                    "导入失败：无法读取所选文件，请重新选择完整的权重包 zip 后重试"
+                )
+            ZipInputStream(input.buffered()).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    sawEntry = true
+                    val base = entry.name.substringAfterLast('/')
+                    val slot = slotFor(base, entry.isDirectory)
+                    if (slot != null) {
+                        val tmp = File(dir, "$slot.importing")
+                        tmp.outputStream().use { outs -> zip.copyTo(outs, 256 * 1024) }
+                        if (tmp.length() == 0L) {
+                            throw IllegalStateException("条目 $slot 为空文件")
+                        }
+                        staged[slot] = tmp
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+        } catch (e: Exception) {
+            staged.values.forEach { runCatching { it.delete() } }
+            return ImportResult(
+                emptyList(),
+                "导入失败：压缩包损坏或无法读取，原有模型未改动。" +
+                    "请确认是完整的权重包 zip 后重试（${e.javaClass.simpleName}）"
+            )
+        }
+        if (!sawEntry) {
+            return ImportResult(
+                emptyList(),
+                "导入失败：这不是有效的 zip 压缩包，请选择权重包 zip 文件"
+            )
+        }
+        val imported = mutableListOf<String>()
+        for ((slot, tmp) in staged) {
+            val dest = File(dir, slot)
+            runCatching { if (dest.exists()) dest.delete() }
+            if (tmp.renameTo(dest)) {
+                imported += slot
+            } else {
+                staged.values.forEach { runCatching { it.delete() } }
+                if (imported.isNotEmpty()) deleteManifest(dir)
+                return ImportResult(
+                    imported,
+                    "导入失败：写入模型目录失败，已导入 ${imported.size} 个文件，" +
+                        "请检查存储空间后重新导入完整 zip"
+                )
+            }
+        }
+        if (imported.isNotEmpty()) deleteManifest(dir)
+        return ImportResult(imported)
     }
 
     fun modelsDir(context: Context): File {
@@ -645,21 +725,29 @@ object ModelStore {
      * 同名文件先写临时文件再改名覆盖，避免半成品冒充已导入。成功返回目标文件。
      */
     fun importModel(context: Context, uri: Uri): File? {
-        val safeName = displayName(context, uri)
-            .replace(Regex("""[/\\:*?"<>|]"""), "_")
-            .ifBlank { "model.bin" }
         val dir = modelsDir(context)
-        val tmp = File(dir, "$safeName.importing")
-        val dest = File(dir, safeName)
+        var tmp: File? = null
         return try {
+            // displayName 查询也可能抛（权限失效等），一并接住不闪退
+            val safeName = displayName(context, uri)
+                .replace(Regex("""[/\\:*?"<>|]"""), "_")
+                .ifBlank { "model.bin" }
+            val tmpFile = File(dir, "$safeName.importing")
+            tmp = tmpFile
+            val dest = File(dir, safeName)
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("无法读取所选文件")
-            input.use { ins -> tmp.outputStream().use { outs -> ins.copyTo(outs, 256 * 1024) } }
+            input.use { ins -> tmpFile.outputStream().use { outs -> ins.copyTo(outs, 256 * 1024) } }
+            if (tmpFile.length() == 0L) throw IllegalStateException("所选文件为空")
             if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) throw IllegalStateException("导入改名失败")
+            if (!tmpFile.renameTo(dest)) throw IllegalStateException("导入改名失败")
+            // 替换的是调色包必需文件时清旧清单（手动导入按 Legacy 兼容）
+            if (REQUIRED.any { it.first == safeName } || safeName == GGUF_Q4) {
+                deleteManifest(dir)
+            }
             dest
         } catch (e: Exception) {
-            runCatching { if (tmp.exists()) tmp.delete() }
+            runCatching { tmp?.let { if (it.exists()) it.delete() } }
             null
         }
     }

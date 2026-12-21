@@ -80,6 +80,8 @@ object OpusTranslator {
             val f = File(dir, it); "${f.length()}:${f.lastModified()}"
         }
         engine?.let { if (it.key == key) return it }
+        // 换 key（模型文件变了）：先关旧引擎再建新，不双驻留泄漏 session
+        release()
         val env = OrtEnvironment.getEnvironment()
         val options = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(4)
@@ -92,29 +94,52 @@ object OpusTranslator {
             addConfigEntry("session.intra_op.allow_spinning", "0")
             addConfigEntry("session.inter_op.allow_spinning", "0")
         }
-        val encoder = env.createSession(File(dir, ENCODER).absolutePath, options)
-        val decoder = env.createSession(File(dir, DECODER).absolutePath, options)
-        val vocabJson = JSONObject(File(dir, VOCAB).readText())
-        val pieceToId = HashMap<String, Long>(vocabJson.length() * 2)
-        val idToPiece = arrayOfNulls<String>(vocabJson.length() + 2)
-        val keys = vocabJson.keys()
-        while (keys.hasNext()) {
-            val piece = keys.next()
-            val id = vocabJson.getLong(piece)
-            pieceToId[piece] = id
-            if (id >= 0 && id < idToPiece.size) idToPiece[id.toInt()] = piece
+        // 部分加载失败（decoder/vocab/spm 任一抛错）必须关已建 session，
+        // 否则权重损坏时每次重试都泄漏一个 encoder session 占内存。
+        var encoder: OrtSession? = null
+        var decoder: OrtSession? = null
+        try {
+            val enc = env.createSession(File(dir, ENCODER).absolutePath, options)
+            encoder = enc
+            val dec = env.createSession(File(dir, DECODER).absolutePath, options)
+            decoder = dec
+            val vocabJson = JSONObject(File(dir, VOCAB).readText())
+            val pieceToId = HashMap<String, Long>(vocabJson.length() * 2)
+            val idToPiece = arrayOfNulls<String>(vocabJson.length() + 2)
+            val keys = vocabJson.keys()
+            while (keys.hasNext()) {
+                val piece = keys.next()
+                val id = vocabJson.getLong(piece)
+                pieceToId[piece] = id
+                if (id >= 0 && id < idToPiece.size) idToPiece[id.toInt()] = piece
+            }
+            val tokenizer = SpmTokenizer(File(dir, SOURCE_SPM).readBytes())
+            val created = Engine(key, env, enc, dec, tokenizer, idToPiece, pieceToId)
+            engine = created
+            return created
+        } catch (t: Throwable) {
+            runCatching { encoder?.close() }
+            runCatching { decoder?.close() }
+            engine = null
+            throw t
         }
-        val tokenizer = SpmTokenizer(File(dir, SOURCE_SPM).readBytes())
-        val created = Engine(key, env, encoder, decoder, tokenizer, idToPiece, pieceToId)
-        engine = created
-        return created
     }
 
     /**
      * 翻译单句/短段英文为中文。阻塞执行，须在后台线程调用。
      * 失败抛异常由上层走「翻译失败+重试」，不返回半成品。
      */
-    fun translateSentence(dir: File, english: String, isCancelled: () -> Boolean): String {
+    data class SentenceResult(val text: String, val truncated: Boolean)
+
+    fun translateSentenceDetailed(
+        dir: File, english: String, isCancelled: () -> Boolean
+    ): SentenceResult =
+        // 与 load/release 同一把锁：不许边译边关 session（use-after-free）
+        synchronized(this) { translateSentenceLocked(dir, english, isCancelled) }
+
+    private fun translateSentenceLocked(
+        dir: File, english: String, isCancelled: () -> Boolean
+    ): SentenceResult {
         val e = load(dir)
         val pieces = e.tokenizer.encode(english)
         val ids = LongArray(pieces.size + 2)
@@ -146,6 +171,7 @@ object OpusTranslator {
             }
         }
         val outIds = ArrayList<Long>()
+        var sawEos = false
         // 所有 decoder Result 必须活到整句结束：encoder KV 是第 0 步
         // Result 里的 present 张量，后续每步都要复用。v1.4 在第 1 步后
         // close 上一步 Result 把 encoder KV 一并释放，第 2 步喂已释放的
@@ -199,7 +225,7 @@ object OpusTranslator {
                     }
                 }
                 past = newPast
-                if (bestId.toLong() == EOS_ID) break
+                if (bestId.toLong() == EOS_ID) { sawEos = true; break }
                 outIds.add(bestId.toLong())
                 current = bestId.toLong()
             }
@@ -217,7 +243,8 @@ object OpusTranslator {
             if (piece == "</s>" || piece == "<unk>" || piece == "<pad>") continue
             sb.append(piece)
         }
-        return sb.toString().replace('▁', ' ').trim()
+        // 256 步未出 EOS 即截断，标记上抛不静默（规格缺口 4）
+        return SentenceResult(sb.toString().replace('▁', ' ').trim(), truncated = !sawEos)
     }
 
     /**

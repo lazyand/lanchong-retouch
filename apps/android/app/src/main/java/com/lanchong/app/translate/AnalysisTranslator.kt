@@ -2,7 +2,9 @@ package com.lanchong.app.translate
 
 import android.content.Context
 import com.lanchong.app.data.ModelStore
+import com.lanchong.app.engine.ModelResidencyRegistry
 import com.lanchong.app.engine.NativeEngine
+import com.lanchong.app.service.DiagLog
 
 class TranslateException(message: String) : Exception(message)
 class TranslateCancelled : Exception("cancelled")
@@ -22,7 +24,7 @@ object AnalysisTranslator {
 
     /** 当前实际使用的翻译模型描述（设置页展示）。 */
     fun activeModelDesc(context: Context): String {
-        if (ModelStore.opusTranslateReady(context)) {
+        if (ModelStore.packReady(context, "translate")) {
             val bytes = OpusTranslator.totalBytes(ModelStore.translateDir(context))
             return "专用翻译模型：OPUS-MT 英译中（${ModelStore.formatSize(bytes)}），" +
                 "整段翻译约数秒。"
@@ -40,7 +42,7 @@ object AnalysisTranslator {
 
     /** 是否已导入任一专用翻译模型（设置页状态）。 */
     fun hasDedicatedModel(context: Context): Boolean =
-        ModelStore.opusTranslateReady(context) || ModelStore.translateFile(context) != null
+        ModelStore.packReady(context, "translate") || ModelStore.translateFile(context) != null
 
     fun translate(
         context: Context,
@@ -48,12 +50,31 @@ object AnalysisTranslator {
         isCancelled: () -> Boolean,
         onStage: (String) -> Unit = {}
     ): String {
-        val useOpus = ModelStore.opusTranslateReady(context)
+        val useOpus = ModelStore.packReady(context, "translate")
+        // 复用调色大脑翻译时清单不兼容不放行（审计 P1-6）；专用旧版
+        // 翻译 GGUF 不属于调色包，不受调色清单约束。
+        val dedicated = if (useOpus) null else ModelStore.translateFile(context)
+        if (!useOpus && dedicated == null &&
+            ModelStore.manifestIncompatible(context, "retouch")
+        ) {
+            throw TranslateException("调色权重版本不兼容，无法用调色大脑翻译")
+        }
         val gguf = if (useOpus) null
-        else ModelStore.translateFile(context) ?: ModelStore.ggufFile(context)
+        else dedicated ?: ModelStore.ggufFile(context)
             ?: throw TranslateException("没有可用的翻译模型权重")
+        if (!useOpus && !com.lanchong.app.engine.NativeEngine.isLoaded) {
+            throw TranslateException("原生引擎加载失败，安装包可能已损坏")
+        }
         try {
-            return translateInner(context, analysisEn, useOpus, gguf, isCancelled, onStage)
+            // 翻译整段驻留登记（与调色阶段互斥登记；被拒只记日志不阻断）
+            return ModelResidencyRegistry.withResidency(
+                if (useOpus) "opus-translate" else "translate-gguf",
+                if (useOpus) ModelResidencyRegistry.UNITS_OPUS
+                else ModelResidencyRegistry.UNITS_TRANSLATE_GGUF,
+                { reason -> DiagLog.log(context, "驻留登记被拒（不阻断）：$reason") }
+            ) {
+                translateInner(context, analysisEn, useOpus, gguf, isCancelled, onStage)
+            }
         } catch (e: TranslateCancelled) {
             throw e
         } catch (e: TranslateException) {
@@ -215,6 +236,7 @@ object AnalysisTranslator {
         }
         val sentences = body.split(Regex("""(?<=[.!?])\s+(?=[A-Z])"""))
             .map { it.trim() }.filter { it.isNotBlank() }
+            .flatMap { SentenceSplitter.split(it) }
         if (sentences.isEmpty()) throw TranslateException("待译文本为空")
         val parts = ArrayList<String>()
         var firstError: String? = null
@@ -225,7 +247,10 @@ object AnalysisTranslator {
             repeat(2) {
                 if (zh == null) {
                     try {
-                        val raw = OpusTranslator.translateSentence(dir, sentence, isCancelled)
+                        val detailed =
+                            OpusTranslator.translateSentenceDetailed(dir, sentence, isCancelled)
+                        val raw = if (detailed.truncated && detailed.text.isNotBlank())
+                            detailed.text + "（译文可能截断）" else detailed.text
                         if (raw.isNotBlank()) zh = raw
                         else if (firstError == null) firstError = "译文为空"
                     } catch (e: TranslateCancelled) {

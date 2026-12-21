@@ -7,12 +7,21 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
+import com.lanchong.app.data.ExportSizePolicy
 import com.lanchong.app.data.ImageStore
 import com.lanchong.app.data.ModelStore
 import com.lanchong.app.data.SettingsStore
 import java.io.File
+import android.util.Log
 
-class RetouchException(message: String) : Exception(message)
+/**
+ * 调色失败：[presentation] 携带 ErrorPolicy 中文文案+出口动作，
+ * UI 直接渲染出口按钮，不再靠解析 message 猜下一步（审计 P1-5）。
+ */
+class RetouchException(
+    message: String,
+    val presentation: ErrorPolicy.Presentation? = null
+) : Exception(message)
 class RetouchCancelled : Exception("cancelled")
 
 /**
@@ -54,7 +63,12 @@ object RetouchPipeline {
         /** 本次预览结果实际使用的 LUT 精度（边长）；与导出档相同则保存免重烘。 */
         val previewLutSize: Int,
         /** 源图含透明像素：保存/分享按 PNG 导出保留透明通道。 */
-        val exportAsPng: Boolean = false
+        val exportAsPng: Boolean = false,
+        /**
+         * 源图长边超过导出上限 16384、已等比缩小（规格：不静默缩小，
+         * 结果页小字+保存提示告知用户）。
+         */
+        val exportCapped: Boolean = false
     )
 
     /** 调色/导出长边上限：原图尺寸优先，仅超大图平滑缩到此上限控内存。 */
@@ -62,15 +76,35 @@ object RetouchPipeline {
     /** 真原图保留上限（长边），详情全屏查看足够，控峰值内存。 */
     private const val ORIGINAL_MAX_DIM = 2048
 
-    /** 等比降采样到长边 ≤[maxDim]；已不超限时原样返回同一引用。 */
+    /**
+     * 等比降采样到长边 ≤[maxDim]；已不超限时原样返回同一引用。
+     * 尺寸走 ExportSizePolicy（全仓唯一取整规则）。
+     */
     private fun scaleDownMaxDim(src: Bitmap, maxDim: Int): Bitmap {
-        val longEdge = maxOf(src.width, src.height)
-        if (longEdge <= maxDim) return src
-        val scale = maxDim.toFloat() / longEdge
-        val w = (src.width * scale).toInt().coerceAtLeast(1)
-        val h = (src.height * scale).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(src, w, h, true)
+        val target = ExportSizePolicy.cappedSize(
+            src.width, src.height, maxDim
+        )
+        if (!target.capped) return src
+        return Bitmap.createScaledBitmap(src, target.width, target.height, true)
     }
+
+    /**
+     * 阶段驻留登记（规格「模型调度」）：被拒只记日志不阻断（debug check），
+     * 真正互斥靠 App 入口 job 锁；登记成功 finally 凭代次 token 释放。
+     */
+    private fun <T> withResidency(model: String, units: Int, block: () -> T): T =
+        ModelResidencyRegistry.withResidency(model, units, { reason ->
+            Log.w("ModelResidency", "驻留登记被拒（不阻断）：$reason")
+        }, block)
+
+    /** native 失败转中文文案+出口，native 原文只作详情（规格「错误状态」）。 */
+    private fun nativeFailure(stage: ErrorPolicy.Stage, native: String?): RetouchException {
+        val p = ErrorPolicy.present(stage, null, native)
+        return RetouchException(ErrorPolicy.displayText(p), p)
+    }
+
+    private fun failure(p: ErrorPolicy.Presentation): RetouchException =
+        RetouchException(ErrorPolicy.displayText(p), p)
 
     fun run(
         context: Context,
@@ -96,21 +130,49 @@ object RetouchPipeline {
             if (isCancelled()) throw RetouchCancelled()
         }
 
+        // Prompt 预算检查前置（审计 P1-7）：在读图/构图/视觉之前拦截，
+        // 超长指令不白跑几十秒视觉推理才失败。
+        if (!PromptBudget.withinBudget(prompt)) {
+            throw failure(ErrorPolicy.Presentation(
+                "指令太长（估算超过模型上下文预算），请到设置页缩短自定义指令后重试。",
+                ErrorPolicy.ExitAction.OpenSettings
+            ))
+        }
+        // native 库加载失败不闪退（审计 P1-5）：中文文案+详情，不调 external
+        if (!NativeEngine.isLoaded) {
+            throw failure(ErrorPolicy.Presentation(
+                "原生引擎加载失败，安装包可能已损坏，请重新安装应用后再试。",
+                ErrorPolicy.ExitAction.Dismiss,
+                NativeEngine.loadError
+            ))
+        }
         val missing = ModelStore.missingFiles(context)
         if (missing.isNotEmpty()) {
-            throw RetouchException(
-                "权重不完整，缺少：${missing.joinToString("、") { it.first }}。请到设置页导入权重包。"
-            )
+            throw failure(ErrorPolicy.present(
+                ErrorPolicy.ErrorKind.WeightsMissing,
+                "缺少：${missing.joinToString("、") { it.first }}"
+            ))
+        }
+        // 清单不兼容不就绪（审计 P1-6）：文件齐全也不放行混版/未来版权重
+        if (ModelStore.manifestIncompatible(context, "retouch")) {
+            throw failure(ErrorPolicy.present(
+                ErrorPolicy.ErrorKind.WeightsCorrupt,
+                "权重清单与当前版本不兼容"
+            ))
         }
         val dir = ModelStore.modelsDir(context)
         fun path(name: String) = File(dir, name).absolutePath
         val gguf = ModelStore.ggufFile(context)
-            ?: throw RetouchException("缺少 LLM 权重（.gguf），请到设置页导入权重包。")
+            ?: throw failure(ErrorPolicy.present(
+                ErrorPolicy.ErrorKind.WeightsMissing, "缺少 LLM 权重（.gguf）"
+            ))
 
         onStage("正在读取照片…")
-        var renderBitmap = timed("读取") {
+        val loaded = timed("读取") {
             ImageStore.loadPreview(context, uri, EXPORT_MAX_DIM, fullSize = true)
-        } ?: throw RetouchException("这张照片无法解码（格式不受支持），请换一张试试。")
+        } ?: throw failure(ErrorPolicy.present(ErrorPolicy.ErrorKind.DecodeFailed))
+        var renderBitmap = loaded.bitmap
+        val exportCapped = loaded.capped
         checkCancel()
 
         // 智能构图（FrameLite，先裁后调，三模式通用）：失败/未导入一律
@@ -123,7 +185,9 @@ object RetouchPipeline {
         if (cropEnabled) {
             onStage("正在智能构图…")
             val outcome = timed("构图") {
-                FrameLiteCrop.crop(context, renderBitmap, isCancelled)
+                withResidency("framelite-crop", ModelResidencyRegistry.UNITS_CROP) {
+                    FrameLiteCrop.crop(context, renderBitmap, isCancelled)
+                }
             }
             checkCancel()
             cropBox = outcome.box
@@ -140,16 +204,19 @@ object RetouchPipeline {
         onStage("正在理解画面（视觉模型）…")
         val input = preprocess(renderBitmap)
         val imageEmbd = timed("视觉") {
-            NativeEngine.visionProjector(
-                path(ModelStore.VISION), path(ModelStore.PROJECTOR), input
-            )
-        } ?: throw RetouchException("视觉模型推理失败：${NativeEngine.lastError()}")
+            withResidency("vision-projector", ModelResidencyRegistry.UNITS_VISION) {
+                NativeEngine.visionProjector(
+                    path(ModelStore.VISION), path(ModelStore.PROJECTOR), input
+                )
+            }
+        } ?: throw nativeFailure(ErrorPolicy.Stage.Vision, NativeEngine.lastError())
         checkCancel()
 
         onStage("正在分析光线与色彩…")
         val analysis = StringBuilder()
         var llmError: String? = null
         val latent = timed("分析") {
+            withResidency("retouch-llm", ModelResidencyRegistry.UNITS_LLM) {
             NativeEngine.llmGenerate(gguf.absolutePath, imageEmbd, prompt, object : NativeEngine.Callback {
                 override fun onPiece(piece: String) {
                     analysis.append(piece)
@@ -161,33 +228,46 @@ object RetouchPipeline {
                     llmError = message
                 }
             })
+            }
         }
         if (latent == null) {
             if (isCancelled()) throw RetouchCancelled()
-            throw RetouchException("分析失败：${llmError ?: NativeEngine.lastError()}")
+            throw nativeFailure(
+                ErrorPolicy.Stage.Analysis, llmError ?: NativeEngine.lastError()
+            )
         }
         checkCancel()
 
         onStage("正在生成调色方案…")
         val headLatent = timed("方案") {
-            NativeEngine.retouchHead(path(ModelStore.HEAD), latent)
-        } ?: throw RetouchException("调色方案生成失败：${NativeEngine.lastError()}")
+            withResidency("retouch-head", ModelResidencyRegistry.UNITS_HEAD) {
+                NativeEngine.retouchHead(path(ModelStore.HEAD), latent)
+            }
+        } ?: throw nativeFailure(ErrorPolicy.Stage.Head, NativeEngine.lastError())
         if (mask != null) applyMask(headLatent, mask)
         checkCancel()
 
         onStage("正在渲染调色结果…")
         val lut = timed("渲染") {
-            NativeEngine.decoderLut(path(ModelStore.DECODER), headLatent, lutSize)
-        } ?: throw RetouchException("渲染失败：${NativeEngine.lastError()}")
+            withResidency("retouch-decoder", ModelResidencyRegistry.UNITS_DECODER) {
+                NativeEngine.decoderLut(path(ModelStore.DECODER), headLatent, lutSize)
+            }
+        } ?: throw nativeFailure(ErrorPolicy.Stage.Render, NativeEngine.lastError())
         checkCancel()
         val resultBitmap = timed("套图") { applyLut(renderBitmap, lut, lutSize, isCancelled) }
 
         return Result(
             resultBitmap, renderBitmap, originalBitmap,
             cleanAnalysis(analysis.toString()), timings,
-            cropBox = cropBox, cropAreaRatio = cropAreaRatio, cropNote = cropNote,
+            cropBox = cropBox, cropAreaRatio = cropAreaRatio,
+            cropNote = listOfNotNull(
+                cropNote,
+                if (ImageStore.hasTransparentPixels(renderBitmap))
+                    "透明区域按 RGB 分析，导出保留透明通道" else null
+            ).joinToString("；").ifBlank { null },
             headLatent = headLatent, previewLutSize = lutSize,
-            exportAsPng = ImageStore.hasTransparentPixels(renderBitmap)
+            exportAsPng = ImageStore.hasTransparentPixels(renderBitmap),
+            exportCapped = exportCapped
         )
     }
 
@@ -205,9 +285,17 @@ object RetouchPipeline {
     ): Bitmap {
         val lutSize = exportLutSize.takeIf { it in SettingsStore.LUT_SIZES }
             ?: SettingsStore.DEFAULT_LUT_EXPORT
+        if (!NativeEngine.isLoaded) {
+            throw failure(ErrorPolicy.Presentation(
+                "原生引擎加载失败，安装包可能已损坏，请重新安装应用后再试。",
+                ErrorPolicy.ExitAction.Dismiss,
+                NativeEngine.loadError
+            ))
+        }
         val decoderPath = File(ModelStore.modelsDir(context), ModelStore.DECODER).absolutePath
-        val lut = NativeEngine.decoderLut(decoderPath, headLatent, lutSize)
-            ?: throw RetouchException("导出档渲染失败：${NativeEngine.lastError()}")
+        val lut = withResidency("retouch-decoder", ModelResidencyRegistry.UNITS_DECODER) {
+            NativeEngine.decoderLut(decoderPath, headLatent, lutSize)
+        } ?: throw nativeFailure(ErrorPolicy.Stage.Render, NativeEngine.lastError())
         if (isCancelled()) throw RetouchCancelled()
         return applyLut(sourceBitmap, lut, lutSize, isCancelled)
     }

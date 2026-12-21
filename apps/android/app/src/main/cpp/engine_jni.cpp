@@ -436,17 +436,24 @@ Java_com_lanchong_app_engine_NativeEngine_llmGenerate(
         ~BatchGuard() { llama_batch_free(b); }
     } batchGuard{batch};
     llama_pos pos = 0;
+    // 分块喂入（规格缺口 2）：batch 容量 512，参数模式 suffix 可超 512，
+    // 旧实现单批写入越界。按 512 切块，logits 只在最后一块最后一 token。
     auto decodeTokens = [&](const std::vector<llama_token>& ids) -> bool {
-        batch.n_tokens = 0;
-        for (size_t i = 0; i < ids.size(); i++) {
-            int idx = batch.n_tokens++;
-            batch.token[idx] = ids[i];
-            batch.pos[idx] = pos++;
-            batch.n_seq_id[idx] = 1;
-            batch.seq_id[idx][0] = 0;
-            batch.logits[idx] = (i + 1 == ids.size()) ? 1 : 0;
+        for (size_t done = 0; done < ids.size();) {
+            size_t chunk = std::min<size_t>(ids.size() - done, 512);
+            batch.n_tokens = 0;
+            for (size_t i = 0; i < chunk; i++) {
+                int idx = batch.n_tokens++;
+                batch.token[idx] = ids[done + i];
+                batch.pos[idx] = pos++;
+                batch.n_seq_id[idx] = 1;
+                batch.seq_id[idx][0] = 0;
+                batch.logits[idx] = (done + i + 1 == ids.size()) ? 1 : 0;
+            }
+            if (llama_decode(ctx.get(), batch) != 0) return false;
+            done += chunk;
         }
-        return llama_decode(ctx.get(), batch) == 0;
+        return true;
     };
 
     if (!decodeTokens(tokenize(vocab, prefix))) {

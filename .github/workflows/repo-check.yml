@@ -42,7 +42,7 @@ jobs:
           if git ls-files -z | xargs -0 -r -n1 sh -c '
             case "$0" in
               apps/android/keystore/lanchong-debug.jks) exit 0 ;;
-              *.apk|*.aab|*.ipa|*.dmg|*.pkg|*.keystore|*.jks|*local.properties|*keystore.properties|*signing.properties)
+              *.apk|*.aab|*.keystore|*.jks|*local.properties|*keystore.properties|*signing.properties)
                 echo "❌ 不应入库的文件: $0"; exit 1 ;;
             esac
           '; then
@@ -107,7 +107,7 @@ jobs:
         run: |
           set -e
           if git grep -nE '(/Users/[A-Za-z0-9._-]+/|/Volumes/[A-Za-z0-9._-]+/)' \
-              -- '*.kt' '*.kts' '*.swift' '*.py' '*.sh' '*.gradle' '*.cmake' 'CMakeLists.txt' \
+              -- '*.kt' '*.kts' '*.py' '*.sh' '*.gradle' '*.cmake' 'CMakeLists.txt' \
               ':!docs/**' ':!*.md'; then
             echo "❌ 源码中发现本地绝对路径，请改为相对路径或环境变量"
             exit 1

@@ -2,6 +2,8 @@ package com.lanchong.app.data
 
 import android.content.Context
 import android.net.Uri
+import com.lanchong.app.BuildConfig
+import com.lanchong.app.service.GlobalJobGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +112,16 @@ object ModelDownloader {
 
     fun start(context: Context, pack: ModelPack, onInstalled: (ModelPack) -> Unit) {
         if (jobs[pack.id]?.isActive == true) return
+        // 统一 job 互斥（审计 P1-2）：下载/安装与调色/导入/删除共用
+        // GlobalJobGate，防安装替换权重途中推理读到混版文件。
+        val gateName = "下载${pack.title}"
+        if (!GlobalJobGate.gate.tryAcquire(gateName)) {
+            val holder = GlobalJobGate.gate.currentHolder() ?: "其他任务"
+            update(pack.id, DownloadProgress(
+                DownloadState.Failed, partialBytes(context, pack), pack.sizeBytes,
+                "已有任务进行中（$holder），请等它完成再下载"))
+            return
+        }
         pauseRequested.remove(pack.id)
         val appContext = context.applicationContext
         jobs[pack.id] = scope.launch {
@@ -146,6 +158,9 @@ object ModelDownloader {
                 update(pack.id, DownloadProgress(
                     DownloadState.Failed, done, pack.sizeBytes,
                     "下载失败：${e.message ?: e.javaClass.simpleName}。断点已保留，可重试续传"))
+            } finally {
+                // 完成/失败/暂停取消都释放互斥门，凭持有者名不误放他人
+                GlobalJobGate.gate.release(gateName)
             }
         }
     }
@@ -155,31 +170,48 @@ object ModelDownloader {
         jobs[pack.id]?.cancel()
     }
 
-    /** 删除断点文件并回到未下载状态。 */
-    fun discardPartial(context: Context, pack: ModelPack) {
-        pause(pack)
-        runCatching { partFile(context, pack).delete() }
-        update(pack.id, DownloadProgress(DownloadState.Idle, 0L, pack.sizeBytes))
-    }
+    /** 断点失效（416 或 206 起点不符）：删断点从头重试一次的信号。 */
+    private class RestartFromZeroException : Exception("断点失效，从头重试")
 
     private fun download(context: Context, pack: ModelPack) {
         val part = partFile(context, pack)
         var existing = if (part.isFile) part.length() else 0L
-        if (existing > pack.sizeBytes) { part.delete(); existing = 0L }
-        if (existing == pack.sizeBytes) return
+        when (DownloadPolicy.resumeDecision(existing, pack.sizeBytes)) {
+            DownloadPolicy.ResumeDecision.DiscardAndRestart -> {
+                part.delete(); existing = 0L
+            }
+            DownloadPolicy.ResumeDecision.AlreadyComplete -> return
+            else -> Unit
+        }
 
         val urls = listOf(pack.url, pack.mirrorUrl).filter { it.isNotBlank() }
         var lastError: Exception? = null
-        for (url in urls) {
+        // 至多两轮：断点失效（416/206 错位）删断点后先试下一个地址（镜像）
+        // 从头下，全部地址失效才进下一轮整轮重试，给出口不卡死（审查 P2-3）
+        var round = 0
+        var urlIndex = 0
+        while (urlIndex < urls.size) {
             try {
-                downloadFrom(url, pack, part, existing)
+                downloadFrom(urls[urlIndex], pack, part, existing)
                 return
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: RestartFromZeroException) {
+                part.delete()
+                existing = 0L
+                lastError = e
+                val next = DownloadPolicy.nextAfterRestart(urlIndex, urls.size, round)
+                    ?: break
+                round = next.first
+                urlIndex = next.second
             } catch (e: Exception) {
                 lastError = e
                 existing = if (part.isFile) part.length() else 0L
+                urlIndex++
             }
+        }
+        if (lastError is RestartFromZeroException) {
+            throw IllegalStateException("服务器拒绝断点续传，已清除断点，请重新下载")
         }
         throw lastError ?: IllegalStateException("无可用下载地址")
     }
@@ -194,11 +226,20 @@ object ModelDownloader {
         }
         try {
             val code = conn.responseCode
-            // 206 = 服务器接受断点续传；200 = 不支持 Range，从头下
-            val append = existing > 0 && code == HttpURLConnection.HTTP_PARTIAL
-            if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
-                throw IllegalStateException("服务器返回 HTTP $code")
+            // 206 必须校验 Content-Range 起点与断点一致，错位拼文件必坏；
+            // 416/错位删断点从头重试一次；200 不支持 Range 截断从头写。
+            val rangeStart = DownloadPolicy.parseContentRangeStart(
+                conn.getHeaderField("Content-Range")
+            )
+            val decision = DownloadPolicy.responseDecision(existing, code, rangeStart)
+            when (decision) {
+                DownloadPolicy.ResponseDecision.RetryFreshRequest ->
+                    throw RestartFromZeroException()
+                DownloadPolicy.ResponseDecision.Fail ->
+                    throw IllegalStateException("服务器返回 HTTP $code")
+                else -> Unit
             }
+            val append = decision == DownloadPolicy.ResponseDecision.Append
             var downloaded = if (append) existing else 0L
             update(pack.id, DownloadProgress(DownloadState.Downloading, downloaded, pack.sizeBytes))
             RandomAccessFile(part, "rw").use { raf ->
@@ -210,6 +251,14 @@ object ModelDownloader {
                         if (pack.id in pauseRequested) throw CancellationException("paused")
                         val n = input.read(buffer)
                         if (n < 0) break
+                        // 写入上限：服务器给多于预期的数据立即中止并清坏文件，
+                        // 不让超大 .part 占空间或拼出校验必失败的文件。
+                        if (DownloadPolicy.exceedsExpected(downloaded + n, pack.sizeBytes)) {
+                            raf.setLength(0)
+                            throw IllegalStateException(
+                                "下载数据超过预期大小，已中止并清除，请重新下载"
+                            )
+                        }
                         raf.write(buffer, 0, n)
                         downloaded += n
                         if (downloaded - lastReport >= 1024 * 1024) {
@@ -239,26 +288,29 @@ object ModelDownloader {
                 digest.update(buffer, 0, n)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) } == expected
+        return DownloadPolicy.sha256Matches(
+            DownloadPolicy.digestToHex(digest.digest()), expected
+        )
     }
 
-    /** 复用手动导入的 zip 解压逻辑安装，成功与否以模型就绪状态为准。 */
+    /** 复用手动导入的 zip 解压逻辑安装，成功与否以就绪唯一入口为准。 */
     private fun install(context: Context, pack: ModelPack, zip: File): Boolean {
         val uri = Uri.fromFile(zip)
-        return when (pack.id) {
-            ModelPackages.RETOUCH.id -> {
-                ModelStore.importWeightsZip(context, uri)
-                ModelStore.isComplete(context)
-            }
-            ModelPackages.FRAMELITE.id -> {
-                ModelStore.importFrameliteZip(context, uri)
-                ModelStore.frameliteReady(context)
-            }
-            ModelPackages.TRANSLATE.id -> {
-                ModelStore.importOpusTranslateZip(context, uri)
-                ModelStore.opusTranslateReady(context)
-            }
-            else -> false
+        val dir = when (pack.id) {
+            ModelPackages.FRAMELITE.id -> ModelStore.frameliteDir(context)
+            ModelPackages.TRANSLATE.id -> ModelStore.translateDir(context)
+            else -> ModelStore.modelsDir(context)
         }
+        val result = when (pack.id) {
+            ModelPackages.RETOUCH.id -> ModelStore.importWeightsZip(context, uri)
+            ModelPackages.FRAMELITE.id -> ModelStore.importFrameliteZip(context, uri)
+            ModelPackages.TRANSLATE.id -> ModelStore.importOpusTranslateZip(context, uri)
+            else -> return false
+        }
+        // 导入报错（zip 损坏等）不写清单、不判就绪，保留 zip 可重试安装
+        if (result.error != null) return false
+        // appVersion 取构建版本，不硬编码（审计 P1-6）
+        ModelStore.writeManifest(dir, pack.id, "models-v1", BuildConfig.VERSION_NAME)
+        return ModelStore.packReady(context, pack.id)
     }
 }
