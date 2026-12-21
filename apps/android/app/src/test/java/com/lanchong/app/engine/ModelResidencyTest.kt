@@ -17,16 +17,17 @@ class ModelResidencyTest {
     @Test fun `空表申请应批准并登记驻留`() {
         val r = ModelResidency(100)
         granted(r.acquire("llm", 80))
-        assertEquals("llm", r.residentModel())
-        assertEquals(80, r.residentUnits())
-        assertFalse(r.isIdle())
+        // 已登记的证据：第二个申请被拒（不再靠只读观察口断言）
+        assertTrue(r.acquire("opus", 30) is ModelResidency.Decision.Denied)
     }
 
     @Test fun `已有驻留时第二个模型申请应被拒`() {
         val r = ModelResidency(100)
-        granted(r.acquire("llm", 80))
-        assertTrue(r.acquire("opus", 30) is ModelResidency.Decision.Denied)
-        assertEquals("llm", r.residentModel())
+        val held = granted(r.acquire("llm", 80))
+        val denied = r.acquire("opus", 30)
+        assertTrue(denied is ModelResidency.Decision.Denied)
+        assertTrue((denied as ModelResidency.Decision.Denied).reason.contains("llm"))
+        assertTrue(r.release(held))
     }
 
     @Test fun `同模型重复申请也应被拒不双驻留`() {
@@ -39,44 +40,45 @@ class ModelResidencyTest {
         val r = ModelResidency(100)
         val t = granted(r.acquire("llm", 80))
         assertTrue(r.release(t))
-        assertTrue(r.isIdle())
-        granted(r.acquire("opus", 30))
-        assertEquals("opus", r.residentModel())
+        val next = granted(r.acquire("opus", 30))
+        assertTrue(r.release(next))
     }
 
     @Test fun `陈旧token释放不应误清当前驻留`() {
         val r = ModelResidency(100)
         val stale = granted(r.acquire("llm", 80))
         assertTrue(r.release(stale))
-        granted(r.acquire("opus", 30))
+        val current = granted(r.acquire("opus", 30))
         assertFalse(r.release(stale)) // 上一代次 token
-        assertEquals("opus", r.residentModel())
+        assertTrue(r.release(current)) // 当前驻留未被误清
     }
 
     @Test fun `伪造token释放应无效`() {
         val r = ModelResidency(100)
-        granted(r.acquire("llm", 80))
+        val held = granted(r.acquire("llm", 80))
         assertFalse(r.release(ModelResidency.Token("llm", 9999)))
-        assertEquals("llm", r.residentModel())
+        assertTrue(r.release(held))
     }
 
     @Test fun `占用超预算应被拒且不登记`() {
         val r = ModelResidency(100)
         assertTrue(r.acquire("huge", 101) is ModelResidency.Decision.Denied)
-        assertTrue(r.isIdle())
-        assertNull(r.residentModel())
+        // 未登记的证据：随后正常申请可批准
+        val t = granted(r.acquire("llm", 80))
+        assertTrue(r.release(t))
     }
 
     @Test fun `占用恰等于预算应批准`() {
         val r = ModelResidency(100)
-        granted(r.acquire("full", 100))
-        assertEquals(100, r.residentUnits())
+        val t = granted(r.acquire("full", 100))
+        assertTrue(r.release(t))
     }
 
     @Test fun `负占用声明是垃圾输入应被拒`() {
         val r = ModelResidency(100)
         assertTrue(r.acquire("bad", -1) is ModelResidency.Decision.Denied)
-        assertTrue(r.isIdle())
+        val t = granted(r.acquire("llm", 80))
+        assertTrue(r.release(t))
     }
 
     @Test fun `预算求和两个大阶段叠加应超预算`() {
@@ -97,7 +99,9 @@ class ModelResidencyTest {
             // 预期
         }
         assertNull(denied)
-        assertTrue(ModelResidencyRegistry.residency.isIdle())
+        // 登记已释放的证据：随后申请可批准
+        val t = granted(ModelResidencyRegistry.residency.acquire("after", 10))
+        assertTrue(ModelResidencyRegistry.residency.release(t))
     }
 
     @Test fun `withResidency被拒时只回调不阻断执行`() {
