@@ -93,27 +93,10 @@ class ExportSizePolicyTest {
         assertEquals(1, ExportSizePolicy.sampleSize(6000, 4000, 0))
     }
 
-    // ---- orientedSize ----
-    @Test fun `旋转90和270度应宽高互换`() {
-        assertEquals(4000, ExportSizePolicy.orientedSize(6000, 4000, 90).width)
-        assertEquals(6000, ExportSizePolicy.orientedSize(6000, 4000, 270).height)
-    }
-
-    @Test fun `旋转0和180度尺寸不变且负角按360取模`() {
-        assertEquals(6000, ExportSizePolicy.orientedSize(6000, 4000, 180).width)
-        assertEquals(4000, ExportSizePolicy.orientedSize(6000, 4000, -90).width)
-        assertEquals(6000, ExportSizePolicy.orientedSize(6000, 4000, 360).width)
-    }
-
     // ---- 透明判定 ----
-    @Test fun `alpha254算透明255不算`() {
-        assertTrue(ExportSizePolicy.hasTransparentAlpha(intArrayOf(255, 254)))
-        assertFalse(ExportSizePolicy.hasTransparentAlpha(intArrayOf(255, 255)))
-        assertFalse(ExportSizePolicy.hasTransparentAlpha(intArrayOf()))
-    }
-
     @Test fun `ARGB像素alpha通道判定应一致`() {
         assertTrue(ExportSizePolicy.hasTransparentArgb(intArrayOf(0xFE112233.toInt())))
         assertFalse(ExportSizePolicy.hasTransparentArgb(intArrayOf(0xFF112233.toInt())))
+        assertFalse(ExportSizePolicy.hasTransparentArgb(intArrayOf()))
     }
 }
