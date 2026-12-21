@@ -2,8 +2,6 @@ package com.lanchong.app.ui
 
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
@@ -13,7 +11,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 
 /**
  * 页面转场唯一入口（规格第 16 节，参照用户视频的设置层级切换）：
- * 前进时新页自右滑入覆盖，旧页同步缩小约 0.92、左移视差、变暗淡出；
+ * 前进时新页自右滑入覆盖，旧页同步缩小约 0.92、左移视差；进入页全不透明覆盖禁止淡入淡出（防文字残影，规格 15/16 修订）；
  * 返回反向。主流程/设置目录/沉浸详情图层共用，不引第三方库。
  * 已知差异：不做预测返回手势跟随（见规格）。
  */
@@ -26,22 +24,19 @@ object PageTransition {
 
     fun transform(forward: Boolean): ContentTransform =
         if (forward) {
-            (slideInHorizontally(animationSpec = intSpec) { it } +
-                fadeIn(animationSpec = spec)) togetherWith
+            // 进入页全不透明滑入覆盖，禁止淡入：半透明会透出旧页文字残影
+            slideInHorizontally(animationSpec = intSpec) { it } togetherWith
                 (scaleOut(
                     animationSpec = spec,
                     targetScale = 0.92f,
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                ) + slideOutHorizontally(animationSpec = intSpec) { -it / 8 } +
-                    fadeOut(animationSpec = spec, targetAlpha = 0.55f))
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                ) + slideOutHorizontally(animationSpec = intSpec) { -it / 8 })
         } else {
             (scaleIn(
                 animationSpec = spec,
                 initialScale = 0.92f,
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-            ) + slideInHorizontally(animationSpec = intSpec) { -it / 8 } +
-                fadeIn(animationSpec = spec, initialAlpha = 0.55f)) togetherWith
-                (slideOutHorizontally(animationSpec = intSpec) { it } +
-                    fadeOut(animationSpec = spec))
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            ) + slideInHorizontally(animationSpec = intSpec) { -it / 8 }) togetherWith
+                slideOutHorizontally(animationSpec = intSpec) { it }
         }
 }
