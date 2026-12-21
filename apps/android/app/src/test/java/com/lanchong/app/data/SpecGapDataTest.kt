@@ -15,12 +15,14 @@ class SpecGapDataTest {
         assertEquals(WeightManifestPolicy.Status.Legacy,
             WeightManifestPolicy.status("{broken", "retouch"))
     @Test fun `自产清单往返应Ok`() {
-        val text = WeightManifestPolicy.build("framelite", "models-v1", "2.3.10")
+        val text = WeightManifestPolicy.build("framelite", "models-v1", "9.9.9-test")
         assertEquals(WeightManifestPolicy.Status.Ok,
             WeightManifestPolicy.status(text, "framelite"))
+        // appVersion 由调用方注入（BuildConfig），清单原样记录不硬编码
+        assertEquals("9.9.9-test", WeightManifestPolicy.parse(text)?.appVersion)
     }
     @Test fun `pack不符应不兼容`() {
-        val text = WeightManifestPolicy.build("translate", "models-v1", "2.3.10")
+        val text = WeightManifestPolicy.build("translate", "models-v1", "9.9.9-test")
         assertEquals(WeightManifestPolicy.Status.Incompatible,
             WeightManifestPolicy.status(text, "retouch"))
     }
