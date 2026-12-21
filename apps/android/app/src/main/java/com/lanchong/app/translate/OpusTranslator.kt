@@ -99,22 +99,24 @@ object OpusTranslator {
         var encoder: OrtSession? = null
         var decoder: OrtSession? = null
         try {
-        encoder = env.createSession(File(dir, ENCODER).absolutePath, options)
-        decoder = env.createSession(File(dir, DECODER).absolutePath, options)
-        val vocabJson = JSONObject(File(dir, VOCAB).readText())
-        val pieceToId = HashMap<String, Long>(vocabJson.length() * 2)
-        val idToPiece = arrayOfNulls<String>(vocabJson.length() + 2)
-        val keys = vocabJson.keys()
-        while (keys.hasNext()) {
-            val piece = keys.next()
-            val id = vocabJson.getLong(piece)
-            pieceToId[piece] = id
-            if (id >= 0 && id < idToPiece.size) idToPiece[id.toInt()] = piece
-        }
-        val tokenizer = SpmTokenizer(File(dir, SOURCE_SPM).readBytes())
-        val created = Engine(key, env, encoder!!, decoder!!, tokenizer, idToPiece, pieceToId)
-        engine = created
-        return created
+            val enc = env.createSession(File(dir, ENCODER).absolutePath, options)
+            encoder = enc
+            val dec = env.createSession(File(dir, DECODER).absolutePath, options)
+            decoder = dec
+            val vocabJson = JSONObject(File(dir, VOCAB).readText())
+            val pieceToId = HashMap<String, Long>(vocabJson.length() * 2)
+            val idToPiece = arrayOfNulls<String>(vocabJson.length() + 2)
+            val keys = vocabJson.keys()
+            while (keys.hasNext()) {
+                val piece = keys.next()
+                val id = vocabJson.getLong(piece)
+                pieceToId[piece] = id
+                if (id >= 0 && id < idToPiece.size) idToPiece[id.toInt()] = piece
+            }
+            val tokenizer = SpmTokenizer(File(dir, SOURCE_SPM).readBytes())
+            val created = Engine(key, env, enc, dec, tokenizer, idToPiece, pieceToId)
+            engine = created
+            return created
         } catch (t: Throwable) {
             runCatching { encoder?.close() }
             runCatching { decoder?.close() }
