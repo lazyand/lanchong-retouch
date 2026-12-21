@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -30,8 +31,9 @@ import java.security.MessageDigest
  */
 object AppUpdater {
 
-    private const val LATEST_API =
-        "https://api.github.com/repos/lazyand/lanchong-retouch/releases/latest"
+    // 查列表筛版本号 tag，禁止 releases/latest：models-v1 权重包发布时间更晚会冒充最新版。
+    private const val RELEASES_API =
+        "https://api.github.com/repos/lazyand/lanchong-retouch/releases?per_page=30"
     const val RELEASES_PAGE = "https://github.com/lazyand/lanchong-retouch/releases"
 
     sealed interface State {
@@ -60,7 +62,22 @@ object AppUpdater {
         _state.value = State.Checking
         job = scope.launch {
             try {
-                val json = fetchJson(LATEST_API)
+                val arr = fetchJsonArray(RELEASES_API)
+                val candidates = (0 until arr.length()).mapNotNull { i ->
+                    val r = arr.optJSONObject(i) ?: return@mapNotNull null
+                    UpdatePolicy.ReleaseCandidate(
+                        tag = r.optString("tag_name"),
+                        draft = r.optBoolean("draft"),
+                        prerelease = r.optBoolean("prerelease"),
+                        index = i
+                    )
+                }
+                val picked = UpdatePolicy.pickLatestVersionRelease(candidates)
+                if (picked == null) {
+                    _state.value = State.Failed(UpdatePolicy.UpdateError.NoVersionRelease)
+                    return@launch
+                }
+                val json = arr.getJSONObject(picked.index)
                 val tag = json.optString("tag_name")
                 when (UpdatePolicy.decide(BuildConfig.VERSION_NAME, tag)) {
                     UpdatePolicy.Decision.UpToDate -> _state.value = State.UpToDate
@@ -193,11 +210,11 @@ object AppUpdater {
             setRequestProperty("Accept", "application/vnd.github+json")
         }
 
-    private suspend fun fetchJson(url: String): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun fetchJsonArray(url: String): JSONArray = withContext(Dispatchers.IO) {
         val conn = open(url)
         try {
             if (conn.responseCode !in 200..299) throw HttpError(conn.responseCode)
-            JSONObject(conn.inputStream.bufferedReader().readText())
+            JSONArray(conn.inputStream.bufferedReader().readText())
         } finally {
             conn.disconnect()
         }

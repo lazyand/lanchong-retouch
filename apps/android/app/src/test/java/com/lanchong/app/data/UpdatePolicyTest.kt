@@ -68,6 +68,38 @@ class UpdatePolicyTest {
         }
     }
 
+    private fun cand(tag: String?, index: Int, draft: Boolean = false, pre: Boolean = false) =
+        UpdatePolicy.ReleaseCandidate(tag, draft, pre, index)
+
+    @Test fun `权重包release不冒充最新版`() {
+        // 真机根因回归：models-v1 发布时间晚于 v2.3.6，releases/latest 返回它导致检查失败
+        val picked = UpdatePolicy.pickLatestVersionRelease(
+            listOf(cand("models-v1", 0), cand("v2.3.6", 1)))
+        assertEquals("v2.3.6", picked?.tag)
+        assertEquals(1, picked?.index)
+    }
+
+    @Test fun `取版本号最大不按列表顺序`() {
+        val picked = UpdatePolicy.pickLatestVersionRelease(
+            listOf(cand("v2.3.6", 0), cand("v2.4.0", 1), cand("v2.3.13", 2)))
+        assertEquals("v2.4.0", picked?.tag)
+    }
+
+    @Test fun `草稿与预发布不算正式版`() {
+        val picked = UpdatePolicy.pickLatestVersionRelease(listOf(
+            cand("v9.9.9", 0, draft = true),
+            cand("v9.9.8", 1, pre = true),
+            cand("v9.9.7-beta.1", 2),
+            cand("v2.3.6", 3)))
+        assertEquals("v2.3.6", picked?.tag)
+    }
+
+    @Test fun `无版本release返回空`() {
+        assertNull(UpdatePolicy.pickLatestVersionRelease(emptyList()))
+        assertNull(UpdatePolicy.pickLatestVersionRelease(
+            listOf(cand("models-v1", 0), cand(null, 1), cand("", 2), cand("abc", 3))))
+    }
+
     @Test fun `限流状态码分类`() {
         assertEquals(UpdatePolicy.UpdateError.RateLimited, UpdatePolicy.errorForHttp(403))
         assertEquals(UpdatePolicy.UpdateError.RateLimited, UpdatePolicy.errorForHttp(429))
