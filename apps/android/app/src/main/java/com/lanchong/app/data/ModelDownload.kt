@@ -171,25 +171,29 @@ object ModelDownloader {
 
         val urls = listOf(pack.url, pack.mirrorUrl).filter { it.isNotBlank() }
         var lastError: Exception? = null
-        // 至多两轮：第二轮仅在断点失效（416/206 错位）删断点后从头下，给出口不卡死
-        for (round in 0..1) {
-            for (url in urls) {
-                try {
-                    downloadFrom(url, pack, part, existing)
-                    return
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: RestartFromZeroException) {
-                    part.delete()
-                    existing = 0L
-                    lastError = e
-                    break // 跳出 url 循环，进下一轮从头下
-                } catch (e: Exception) {
-                    lastError = e
-                    existing = if (part.isFile) part.length() else 0L
-                }
+        // 至多两轮：断点失效（416/206 错位）删断点后先试下一个地址（镜像）
+        // 从头下，全部地址失效才进下一轮整轮重试，给出口不卡死（审查 P2-3）
+        var round = 0
+        var urlIndex = 0
+        while (urlIndex < urls.size) {
+            try {
+                downloadFrom(urls[urlIndex], pack, part, existing)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RestartFromZeroException) {
+                part.delete()
+                existing = 0L
+                lastError = e
+                val next = DownloadPolicy.nextAfterRestart(urlIndex, urls.size, round)
+                    ?: break
+                round = next.first
+                urlIndex = next.second
+            } catch (e: Exception) {
+                lastError = e
+                existing = if (part.isFile) part.length() else 0L
+                urlIndex++
             }
-            if (lastError !is RestartFromZeroException) break
         }
         if (lastError is RestartFromZeroException) {
             throw IllegalStateException("服务器拒绝断点续传，已清除断点，请重新下载")
