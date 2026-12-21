@@ -22,22 +22,11 @@ import java.util.Locale
 object ImageStore {
 
     /**
-     * 最近一次 loadPreview 的来源标注（界面小字 + 日志用）：
-     * RAW 显影成功 / RAW 回退内嵌预览时非空，非 RAW 为 null。
-     * 原型阶段为单值状态，预览与调色先后调用以最后一次为准。
+     * 加载结果（规格「导出尺寸」）：图、来源标注（RAW 显影/回退内嵌预览，
+     * 非 RAW 为 null）、是否因长边超 maxDim 被缩小，全部随返回值走。
+     * 不用全局单值标志——预览解码与调色流水线并发时不会串话（审查 P2-2）。
      */
-    @Volatile
-    var lastLoadNote: String? = null
-        private set
-
-    /**
-     * 最近一次 loadPreview 是否因长边超 maxDim 被缩小（规格：超 16384
-     * 不静默缩小，流水线读此标志进 Result 告知用户）。与 lastLoadNote
-     * 同为单值状态，流水线在调用后立即读取。
-     */
-    @Volatile
-    var lastLoadCapped: Boolean = false
-        private set
+    data class LoadResult(val bitmap: Bitmap, val note: String?, val capped: Boolean)
 
     /**
      * 解码预览图：最长边不超过 maxDim，自然比例不拉伸。失败返回 null。
@@ -47,25 +36,23 @@ object ImageStore {
      */
     fun loadPreview(
         context: Context, uri: Uri, maxDim: Int = 1600, fullSize: Boolean = false
-    ): Bitmap? {
+    ): LoadResult? {
+        var note: String? = null
         if (RawDeveloper.isRaw(context, uri)) {
             // fullSize=true 为调色/导出路径：全尺寸显影，半尺寸只用于首页预览
             val developed = RawDeveloper.develop(context, uri, maxDim, fullSize)
             if (developed != null) {
-                lastLoadNote = if (fullSize) "RAW 显影（LibRaw 全尺寸）" else "RAW 显影（LibRaw 半尺寸预览）"
-                lastLoadCapped = RawDeveloper.lastDevelopCapped
-                return developed
+                val rawNote = if (fullSize) "RAW 显影（LibRaw 全尺寸）" else "RAW 显影（LibRaw 半尺寸预览）"
+                return LoadResult(developed.bitmap, rawNote, developed.capped)
             }
-            lastLoadNote = "RAW 显影失败，基于内嵌预览图"
+            note = "RAW 显影失败，基于内嵌预览图"
             // 落入下方原路径：BitmapFactory 对 RAW 自动提取内嵌 JPEG 预览
-        } else {
-            lastLoadNote = null
         }
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        lastLoadCapped = ExportSizePolicy.cappedSize(
+        val capped = ExportSizePolicy.cappedSize(
             bounds.outWidth, bounds.outHeight, maxDim
         ).capped
         // 采样只作内存保护：fullSize（调色/导出）不做 2 的幂次减半，
@@ -98,7 +85,7 @@ object ImageStore {
             if (rotated !== bitmap) bitmap.recycle()
             rotated
         }
-        return smoothScaleDown(oriented, maxDim)
+        return LoadResult(smoothScaleDown(oriented, maxDim), note, capped)
     }
 
     /**
