@@ -12,8 +12,8 @@ android {
         applicationId = "com.lanchong.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "2.3.6"
+        versionCode = 23
+        versionName = "2.3.7"
         ndk { abiFilters += "arm64-v8a" }
     }
     // 签名策略（详见 docs/signing.md）：
@@ -59,4 +59,6 @@ dependencies {
     implementation("com.github.dburckh:AndroidLibRaw:2.0.7")
     // 毛玻璃真背景模糊：Haze 1.1.0 与 Kotlin 2.0.21 / Compose UI 1.7.x 精确匹配
     implementation("dev.chrisbanes.haze:haze:1.1.0")
+    // 单元测试（规格测试）：纯逻辑测试，CI 可跑，不依赖真机
+    testImplementation("junit:junit:4.13.2")
 }
