@@ -2,6 +2,8 @@ package com.lanchong.app.data
 
 import android.content.Context
 import android.net.Uri
+import com.lanchong.app.BuildConfig
+import com.lanchong.app.service.GlobalJobGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +112,16 @@ object ModelDownloader {
 
     fun start(context: Context, pack: ModelPack, onInstalled: (ModelPack) -> Unit) {
         if (jobs[pack.id]?.isActive == true) return
+        // 统一 job 互斥（审计 P1-2）：下载/安装与调色/导入/删除共用
+        // GlobalJobGate，防安装替换权重途中推理读到混版文件。
+        val gateName = "下载${pack.title}"
+        if (!GlobalJobGate.gate.tryAcquire(gateName)) {
+            val holder = GlobalJobGate.gate.currentHolder() ?: "其他任务"
+            update(pack.id, DownloadProgress(
+                DownloadState.Failed, partialBytes(context, pack), pack.sizeBytes,
+                "已有任务进行中（$holder），请等它完成再下载"))
+            return
+        }
         pauseRequested.remove(pack.id)
         val appContext = context.applicationContext
         jobs[pack.id] = scope.launch {
@@ -146,6 +158,9 @@ object ModelDownloader {
                 update(pack.id, DownloadProgress(
                     DownloadState.Failed, done, pack.sizeBytes,
                     "下载失败：${e.message ?: e.javaClass.simpleName}。断点已保留，可重试续传"))
+            } finally {
+                // 完成/失败/暂停取消都释放互斥门，凭持有者名不误放他人
+                GlobalJobGate.gate.release(gateName)
             }
         }
     }
@@ -278,29 +293,24 @@ object ModelDownloader {
         )
     }
 
-    /** 复用手动导入的 zip 解压逻辑安装，成功与否以模型就绪状态为准。 */
+    /** 复用手动导入的 zip 解压逻辑安装，成功与否以就绪唯一入口为准。 */
     private fun install(context: Context, pack: ModelPack, zip: File): Boolean {
         val uri = Uri.fromFile(zip)
-        return when (pack.id) {
-            ModelPackages.RETOUCH.id -> {
-                ModelStore.importWeightsZip(context, uri)
-                ModelStore.writeManifest(
-                    ModelStore.modelsDir(context), pack.id, "models-v1", "2.3.10")
-                ModelStore.isComplete(context)
-            }
-            ModelPackages.FRAMELITE.id -> {
-                ModelStore.importFrameliteZip(context, uri)
-                ModelStore.writeManifest(
-                    ModelStore.frameliteDir(context), pack.id, "models-v1", "2.3.10")
-                ModelStore.frameliteReady(context)
-            }
-            ModelPackages.TRANSLATE.id -> {
-                ModelStore.importOpusTranslateZip(context, uri)
-                ModelStore.writeManifest(
-                    ModelStore.translateDir(context), pack.id, "models-v1", "2.3.10")
-                ModelStore.opusTranslateReady(context)
-            }
-            else -> false
+        val dir = when (pack.id) {
+            ModelPackages.FRAMELITE.id -> ModelStore.frameliteDir(context)
+            ModelPackages.TRANSLATE.id -> ModelStore.translateDir(context)
+            else -> ModelStore.modelsDir(context)
         }
+        val result = when (pack.id) {
+            ModelPackages.RETOUCH.id -> ModelStore.importWeightsZip(context, uri)
+            ModelPackages.FRAMELITE.id -> ModelStore.importFrameliteZip(context, uri)
+            ModelPackages.TRANSLATE.id -> ModelStore.importOpusTranslateZip(context, uri)
+            else -> return false
+        }
+        // 导入报错（zip 损坏等）不写清单、不判就绪，保留 zip 可重试安装
+        if (result.error != null) return false
+        // appVersion 取构建版本，不硬编码（审计 P1-6）
+        ModelStore.writeManifest(dir, pack.id, "models-v1", BuildConfig.VERSION_NAME)
+        return ModelStore.packReady(context, pack.id)
     }
 }
