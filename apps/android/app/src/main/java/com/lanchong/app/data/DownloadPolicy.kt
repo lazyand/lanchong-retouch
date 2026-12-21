@@ -72,6 +72,18 @@ object DownloadPolicy {
     fun exceedsExpected(downloadedBytes: Long, totalBytes: Long): Boolean =
         totalBytes > 0 && downloadedBytes > totalBytes
 
+    /**
+     * 断点失效（416/206 错位）后的下一次尝试位置（审查 P2-3）：
+     * 先试下一个地址（镜像）从头下，全部地址都失效才进下一轮整轮重试；
+     * 至多两轮，返回 null 表示不再重试。返回 (轮次, 地址下标)。
+     */
+    fun nextAfterRestart(urlIndex: Int, urlCount: Int, round: Int): Pair<Int, Int>? = when {
+        urlCount <= 0 -> null
+        urlIndex + 1 < urlCount -> round to (urlIndex + 1)
+        round < 1 -> (round + 1) to 0
+        else -> null
+    }
+
     fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
