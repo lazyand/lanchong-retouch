@@ -48,20 +48,7 @@ object ExportSizePolicy {
         return sample
     }
 
-    /** EXIF 旋转后的尺寸：90/270 度宽高互换，其余不变；角度按 360 取模（含负角）。 */
-    fun orientedSize(width: Int, height: Int, rotationDeg: Int): Size {
-        val normalized = ((rotationDeg % 360) + 360) % 360
-        return if (normalized == 90 || normalized == 270) {
-            Size(height, width, capped = false)
-        } else {
-            Size(width, height, capped = false)
-        }
-    }
-
-    /** 任一 alpha<255 即含透明像素（254 算透明、255 不算）；空数组为 false。 */
-    fun hasTransparentAlpha(alphas: IntArray): Boolean = alphas.any { it < 0xFF }
-
-    /** ARGB 像素行版本：取高 8 位 alpha 后同上判定。 */
+    /** ARGB 像素行透明判定：任一 alpha<255 即含透明（254 算、255 不算）。 */
     fun hasTransparentArgb(pixels: IntArray): Boolean =
         pixels.any { (it ushr 24) < 0xFF }
 }
