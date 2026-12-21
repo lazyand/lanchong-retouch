@@ -40,12 +40,6 @@ object TaskStateMachine {
         }
     }
 
-    fun isTerminal(state: State): Boolean =
-        state == State.Done || state == State.Failed || state == State.Cancelled
-
-    fun isActive(state: State): Boolean =
-        state == State.Running || state == State.Cancelling
-
     /** 只有 Running 可请求取消；Cancelling 重复点取消是非法迁移（忽略）。 */
     fun canCancel(state: State): Boolean = state == State.Running
 }
