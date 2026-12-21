@@ -14,7 +14,14 @@ import com.lanchong.app.data.SettingsStore
 import java.io.File
 import android.util.Log
 
-class RetouchException(message: String) : Exception(message)
+/**
+ * 调色失败：[presentation] 携带 ErrorPolicy 中文文案+出口动作，
+ * UI 直接渲染出口按钮，不再靠解析 message 猜下一步（审计 P1-5）。
+ */
+class RetouchException(
+    message: String,
+    val presentation: ErrorPolicy.Presentation? = null
+) : Exception(message)
 class RetouchCancelled : Exception("cancelled")
 
 /**
@@ -91,10 +98,13 @@ object RetouchPipeline {
         }, block)
 
     /** native 失败转中文文案+出口，native 原文只作详情（规格「错误状态」）。 */
-    private fun nativeFailure(stage: ErrorPolicy.Stage, native: String?): RetouchException =
-        RetouchException(ErrorPolicy.displayText(
-            ErrorPolicy.present(stage, null, native)
-        ))
+    private fun nativeFailure(stage: ErrorPolicy.Stage, native: String?): RetouchException {
+        val p = ErrorPolicy.present(stage, null, native)
+        return RetouchException(ErrorPolicy.displayText(p), p)
+    }
+
+    private fun failure(p: ErrorPolicy.Presentation): RetouchException =
+        RetouchException(ErrorPolicy.displayText(p), p)
 
     fun run(
         context: Context,
@@ -120,21 +130,47 @@ object RetouchPipeline {
             if (isCancelled()) throw RetouchCancelled()
         }
 
+        // Prompt 预算检查前置（审计 P1-7）：在读图/构图/视觉之前拦截，
+        // 超长指令不白跑几十秒视觉推理才失败。
+        if (!PromptBudget.withinBudget(prompt)) {
+            throw failure(ErrorPolicy.Presentation(
+                "指令太长（估算超过模型上下文预算），请到设置页缩短自定义指令后重试。",
+                ErrorPolicy.ExitAction.OpenSettings
+            ))
+        }
+        // native 库加载失败不闪退（审计 P1-5）：中文文案+详情，不调 external
+        if (!NativeEngine.isLoaded) {
+            throw failure(ErrorPolicy.Presentation(
+                "原生引擎加载失败，安装包可能已损坏，请重新安装应用后再试。",
+                ErrorPolicy.ExitAction.Dismiss,
+                NativeEngine.loadError
+            ))
+        }
         val missing = ModelStore.missingFiles(context)
         if (missing.isNotEmpty()) {
-            throw RetouchException(
-                "权重不完整，缺少：${missing.joinToString("、") { it.first }}。请到设置页导入权重包。"
-            )
+            throw failure(ErrorPolicy.present(
+                ErrorPolicy.ErrorKind.WeightsMissing,
+                "缺少：${missing.joinToString("、") { it.first }}"
+            ))
+        }
+        // 清单不兼容不就绪（审计 P1-6）：文件齐全也不放行混版/未来版权重
+        if (ModelStore.manifestIncompatible(context, "retouch")) {
+            throw failure(ErrorPolicy.present(
+                ErrorPolicy.ErrorKind.WeightsCorrupt,
+                "权重清单与当前版本不兼容"
+            ))
         }
         val dir = ModelStore.modelsDir(context)
         fun path(name: String) = File(dir, name).absolutePath
         val gguf = ModelStore.ggufFile(context)
-            ?: throw RetouchException("缺少 LLM 权重（.gguf），请到设置页导入权重包。")
+            ?: throw failure(ErrorPolicy.present(
+                ErrorPolicy.ErrorKind.WeightsMissing, "缺少 LLM 权重（.gguf）"
+            ))
 
         onStage("正在读取照片…")
         val loaded = timed("读取") {
             ImageStore.loadPreview(context, uri, EXPORT_MAX_DIM, fullSize = true)
-        } ?: throw RetouchException("这张照片无法解码（格式不受支持），请换一张试试。")
+        } ?: throw failure(ErrorPolicy.present(ErrorPolicy.ErrorKind.DecodeFailed))
         var renderBitmap = loaded.bitmap
         val exportCapped = loaded.capped
         checkCancel()
@@ -176,10 +212,6 @@ object RetouchPipeline {
         } ?: throw nativeFailure(ErrorPolicy.Stage.Vision, NativeEngine.lastError())
         checkCancel()
 
-        // Prompt 预算拦截（规格缺口 2）：超上下文指令不进 native
-        if (!PromptBudget.withinBudget(prompt)) {
-            throw RetouchException("指令太长（估算超过模型上下文预算），请缩短自定义指令后重试。")
-        }
         onStage("正在分析光线与色彩…")
         val analysis = StringBuilder()
         var llmError: String? = null
@@ -253,6 +285,13 @@ object RetouchPipeline {
     ): Bitmap {
         val lutSize = exportLutSize.takeIf { it in SettingsStore.LUT_SIZES }
             ?: SettingsStore.DEFAULT_LUT_EXPORT
+        if (!NativeEngine.isLoaded) {
+            throw failure(ErrorPolicy.Presentation(
+                "原生引擎加载失败，安装包可能已损坏，请重新安装应用后再试。",
+                ErrorPolicy.ExitAction.Dismiss,
+                NativeEngine.loadError
+            ))
+        }
         val decoderPath = File(ModelStore.modelsDir(context), ModelStore.DECODER).absolutePath
         val lut = withResidency("retouch-decoder", ModelResidencyRegistry.UNITS_DECODER) {
             NativeEngine.decoderLut(decoderPath, headLatent, lutSize)
