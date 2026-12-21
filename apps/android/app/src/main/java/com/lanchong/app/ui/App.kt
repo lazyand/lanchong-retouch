@@ -95,6 +95,7 @@ import com.lanchong.app.engine.RetouchCancelled
 import com.lanchong.app.engine.RetouchPipeline
 import com.lanchong.app.engine.ErrorPolicy
 import com.lanchong.app.service.ProcessingService
+import com.lanchong.app.service.TaskStateHolder
 import com.lanchong.app.service.TaskStateMachine
 import com.lanchong.app.translate.AnalysisTranslator
 import com.lanchong.app.translate.TranslateCancelled
@@ -161,13 +162,12 @@ fun LanChongApp() {
     // 任一在跑时拒绝新任务，防止双模型并发驻留。
     val jobBusy = remember { AtomicBoolean(false) }
     var jobName by remember { mutableStateOf("") }
-    // 任务状态机（规格「后台保活」）：取消/完成判定走合法迁移
-    var taskState by remember { mutableStateOf(TaskStateMachine.State.Idle) }
-    fun applyTaskEvent(event: TaskStateMachine.Event): Boolean {
-        val next = TaskStateMachine.transition(taskState, event) ?: return false
-        taskState = next
-        return true
-    }
+    // 任务状态机（规格「后台保活」）：取消/完成判定走合法迁移。
+    // 状态存 holder（remember 的同一实例），协程闭包捕获 holder 而非
+    // 某一刻的 State 值，finally 迁移读最新状态不被陈旧闭包误拒。
+    val taskStateHolder = remember { TaskStateHolder() }
+    fun applyTaskEvent(event: TaskStateMachine.Event): Boolean =
+        taskStateHolder.apply(event)
     fun tryBeginJob(name: String): Boolean {
         if (!jobBusy.compareAndSet(false, true)) {
             toast = "已有任务进行中（$jobName），请等它完成再试"
@@ -276,7 +276,8 @@ fun LanChongApp() {
         screen = Screen.Analyzing
         // 前台点击开始时启动前台服务（Android 14+ 合规）：调色+翻译全程
         // 切后台继续跑，通知显示阶段；完成/失败/取消在 finally 停止。
-        if (!ProcessingService.start(context, stageText)) {
+        val fgsToken = ProcessingService.start(context, stageText)
+        if (fgsToken == null) {
             toast = "后台保活启动失败，切后台可能被暂停，请尽量留在前台等待"
         }
         scope.launch(Dispatchers.Default) {
@@ -395,7 +396,8 @@ fun LanChongApp() {
                 // 成功发完成通知（切后台时能知道好了），失败/取消直接停不常驻
                 ProcessingService.stop(
                     context,
-                    if (finishedOk) "调色完成，点开查看结果" else null
+                    if (finishedOk) "调色完成，点开查看结果" else null,
+                    fgsToken
                 )
                 endJob()
             }
@@ -432,7 +434,8 @@ fun LanChongApp() {
         applyTaskEvent(TaskStateMachine.Event.Start)
         translating = true
         cancelFlag.set(false)
-        if (!ProcessingService.start(context, "正在翻译成中文…")) {
+        val fgsToken = ProcessingService.start(context, "正在翻译成中文…")
+        if (fgsToken == null) {
             toast = "后台保活启动失败，切后台可能被暂停，请尽量留在前台等待"
         }
         scope.launch(Dispatchers.Default) {
@@ -466,7 +469,8 @@ fun LanChongApp() {
                 }
                 ProcessingService.stop(
                     context,
-                    if (finishedOk) "翻译完成，点开查看" else null
+                    if (finishedOk) "翻译完成，点开查看" else null,
+                    fgsToken
                 )
                 endJob()
             }
@@ -586,7 +590,7 @@ fun LanChongApp() {
     // 分析页预览解码（降采样 + EXIF 校正）
     LaunchedEffect(pickedUri) {
         val uri = pickedUri ?: return@LaunchedEffect
-        val bmp = try {
+        val loaded = try {
             withContext(Dispatchers.IO) { ImageStore.loadPreview(context, uri) }
         } catch (e: OutOfMemoryError) {
             toast = ErrorPolicy.present(ErrorPolicy.ErrorKind.OutOfMemory).message
@@ -595,9 +599,9 @@ fun LanChongApp() {
             null
         }
         if (pickedUri == uri) {
-            preview = bmp
-            previewFailed = bmp == null
-            previewNote = ImageStore.lastLoadNote
+            preview = loaded?.bitmap
+            previewFailed = loaded == null
+            previewNote = loaded?.note
         }
     }
 
