@@ -41,6 +41,18 @@ object FrameLiteCrop {
      * [Outcome.cropped] 为 null 且 note 说明原因；只有成功裁剪才非空。
      */
     fun crop(context: Context, src: Bitmap, isCancelled: () -> Boolean): Outcome {
+        // 就绪唯一入口查清单（审计 P1-6）：清单不兼容按未就绪降级不裁
+        if (!ModelStore.packReady(context, "framelite")) {
+            val note = if (ModelStore.manifestIncompatible(context, "framelite")) {
+                "构图模型版本不兼容，本次未裁剪，可到设置删除后重新下载"
+            } else {
+                "构图模型未导入，本次未裁剪，可到设置导入"
+            }
+            return Outcome(null, null, null, note)
+        }
+        if (!NativeEngine.isLoaded) {
+            return Outcome(null, null, null, "原生引擎加载失败，本次未裁剪")
+        }
         val llm = ModelStore.frameliteLlmFile(context)
         val mmproj = ModelStore.frameliteMmprojFile(context)
         if (llm == null || mmproj == null) {
