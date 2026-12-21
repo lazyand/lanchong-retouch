@@ -11,6 +11,10 @@ object ResultCachePolicy {
     const val MAX_ENTRIES = 20
     const val MAX_BYTES = 500L * 1024 * 1024
 
+    /** 用户可调条数上限钳制：0=关缓存，最大 20，坏值回默认。 */
+    fun clampMaxEntries(value: Int?): Int =
+        (value ?: MAX_ENTRIES).coerceIn(0, MAX_ENTRIES)
+
     data class KeyInputs(
         val sourceUri: String,
         val sourceSize: Long,
@@ -27,7 +31,7 @@ object ResultCachePolicy {
 
     fun cacheKey(inputs: KeyInputs): String {
         val canonical = buildString {
-            append("v1\n")
+            append("v2\n")
             append(inputs.sourceUri).append('\n')
             append(inputs.sourceSize).append('\n')
             append(inputs.sourceModified).append('\n')
