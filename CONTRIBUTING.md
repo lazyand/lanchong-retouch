@@ -20,10 +20,9 @@
 | 端 | 依赖 |
 |---|---|
 | Android | JDK 17、Android SDK 35、NDK 27.2、Gradle 8.14、llama.cpp 源码 |
-| macOS | Xcode 26、macOS 15.2+ |
 | 工具 | Python 3.10+（仅权重转换需要） |
 
-详见 [docs/build-android.md](docs/build-android.md)、[docs/build-macos.md](docs/build-macos.md)。
+详见 [docs/build-android.md](docs/build-android.md)。
 
 ---
 
@@ -61,7 +60,7 @@ git push -u origin fix/short-description
 ```
 
 类型：`feat` `fix` `perf` `refactor` `docs` `test` `build` `ci` `chore` `style`
-范围：`android` `macos` `tools` `docs` `deps` `ci`
+范围：`android` `tools` `docs` `deps` `ci`
 
 完整说明见 [docs/git-workflow.md](docs/git-workflow.md)。
 
@@ -69,7 +68,7 @@ git push -u origin fix/short-description
 
 ## 提交前自检
 
-- [ ] 能本地构建通过（至少改动涉及的端）
+- [ ] 能本地构建通过（至少改动涉及的范围）
 - [ ] 无调试代码、`print`/`Log.d` 临时输出、注释掉的代码
 - [ ] 无硬编码本地绝对路径（如 `/Users/xxx/...`）
 - [ ] 无密钥、token、keystore
@@ -94,7 +93,6 @@ git push -u origin fix/short-description
 | 语言 | 工具 / 约定 |
 |---|---|
 | Kotlin | `kotlin.code.style=official`，4 空格缩进 |
-| Swift | Xcode 默认格式化，4 空格缩进 |
 | C/C++ | 4 空格缩进，`-O3` Release |
 | Python | 4 空格，脚本内路径相对脚本目录 |
 | Markdown | 一文件一主题，中文正文，英文标识符 |

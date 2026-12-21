@@ -1,6 +1,6 @@
 # 目录结构与文件管理规范
 
-本仓库采用 **monorepo** 结构，把 Android、macOS 两端源码与共享的模型转换脚本
+本仓库采用 **monorepo** 结构，把 Android 应用源码与共享的模型转换脚本
 放在同一个仓库里。本文定义每个目录的职责边界，以及「什么该进 Git、什么不该进」。
 
 ---
@@ -10,9 +10,8 @@
 ```
 lanchong-retouch/
 ├── apps/                  # 应用源码（可交付的客户端）
-│   ├── android/           # Android 端
-│   └── macos/             # macOS 端
-├── tools/                 # 模型权重转换脚本（跨端共享）
+│   └── android/           # Android 端
+├── tools/                 # 模型权重转换脚本
 │   ├── veraretouch/       # 调色模型转换
 │   ├── framelite/         # 构图模型转换
 │   └── opus-mt/           # 翻译模型转换
@@ -71,22 +70,6 @@ apps/android/
 新增模块时先判断它属于 ui / engine / translate / data / service 哪一层，
 不要新建平行目录。
 
-### 2.2 macOS（`apps/macos/`）
-
-```
-apps/macos/
-├── VeraRetouch App/         # 应用层：SwiftUI 视图与 ViewModel
-├── VeraRetouchCore/         # 核心推理（Swift Package 形式）
-│   └── model/               # 权重目录（本地，.gitignore）
-├── Video/                   # 相机与视频帧处理
-├── Configuration/           # Build.xcconfig
-├── VeraRetouch.xcodeproj/   # Xcode 工程
-└── get_pretrained_mlx_model.sh
-```
-
-> 目录名沿用上游工程命名（`VeraRetouch`），以便与上游 diff、合入补丁。
-> 应用对外的中文名在 `Info.plist` 与界面文案中体现。
-
 ---
 
 ## 3. 入库 / 不入库 判定表
@@ -95,14 +78,14 @@ apps/macos/
 
 | 类别 | 入库？ | 原因 |
 |---|---|---|
-| 源码（.kt/.swift/.cpp/.py/.sh） | ✅ | 核心资产 |
-| 构建配置（gradle、CMake、xcodeproj、xcconfig） | ✅ | 构建可复现的前提 |
+| 源码（.kt/.cpp/.py/.sh） | ✅ | 核心资产 |
+| 构建配置（gradle、CMake） | ✅ | 构建可复现的前提 |
 | 文档（README、docs、CHANGELOG） | ✅ | 协作与追溯 |
 | 预编译依赖（`libMNN.so`，2.4 MB） | ✅ | 上游二进制，无法本地重现 |
 | MNN 头文件（`cpp/include/MNN/`） | ✅ | 编译所需，体积小 |
-| 图标与资源（PNG、xcassets） | ✅ | 体积可控，界面所需 |
+| 图标与资源（PNG） | ✅ | 体积可控，界面所需 |
 | 模型权重（gguf/mnn/onnx/safetensors/zip） | ❌ | GB 级，GitHub 单文件上限 100 MB |
-| 构建产物（APK/AAB/DMG/`.so` 产物） | ❌ | 可重建 |
+| 构建产物（APK/AAB/`.so` 产物） | ❌ | 可重建 |
 | 签名文件（keystore/jks/证书） | ❌ | **安全风险** |
 | 本地配置（local.properties、keystore.properties） | ❌ | 机器相关 |
 | 第三方源码（llama.cpp） | ❌ | 体积大，按需放置 |
@@ -125,8 +108,7 @@ apps/macos/
 新文件要入库
 ├── 是源码？
 │   ├── Android 专用 → apps/android/
-│   ├── macOS 专用   → apps/macos/
-│   └── 两端共享     → 目前无共享库；先放 tools/ 或 docs/，出现第二处复用时再抽取
+│   └── 共享         → 目前无共享库；先放 tools/ 或 docs/，出现第二处复用时再抽取
 ├── 是文档？
 │   ├── 构建/运行说明 → docs/build-*.md
 │   ├── 规范/流程     → docs/*.md
@@ -142,8 +124,8 @@ apps/macos/
 | 对象 | 规则 | 示例 |
 |---|---|---|
 | 目录 | 小写 + 连字符（文档、脚本目录） | `opus-mt`、`source-archives` |
-| 代码目录 | 跟随语言惯例（Kotlin 小写、Swift 首字母大写） | `engine/`、`VeraRetouchCore/` |
-| 源文件 | 跟随语言惯例 | `RetouchPipeline.kt`、`ContentView.swift` |
+| 代码目录 | 跟随语言惯例（Kotlin 小写） | `engine/`、`data/` |
+| 源文件 | 跟随语言惯例 | `RetouchPipeline.kt`、`MainActivity.kt` |
 | 文档 | 小写 + 连字符 + `.md` | `build-android.md` |
 | 脚本 | 数字前缀表示执行顺序 | `01_merge_lora.py` |
 | 权重包 | `<产品>-<用途>-<量化>.zip` | `lanchong-framelite-q8.zip` |

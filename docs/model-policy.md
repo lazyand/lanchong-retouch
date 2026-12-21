@@ -21,7 +21,6 @@
 | `lanchong-framelite-q8.zip` | 智能构图 | Android | ~991 MB | HF `zlab-sjtu/FrameLite` + `Qwen/Qwen3.5-0.8B` | Apache-2.0（底座遵循 Qwen 条款） |
 | `lanchong-weights-q8.zip` | 调色 | Android | ~770 MB | HF `Gyh68/VeraRetouch` | **仅学术研究，禁商用** |
 | `lanchong-translate-opus.zip` | 翻译 | Android | ~112 MB | HF `Helsinki-NLP/opus-mt-en-zh` | CC-BY-4.0 |
-| `model/` 目录 | 调色 | macOS | ~2.3 GB（fp16）/ ~1.1 GB（int8） | HF `Gyh68/ml-VeraRetouch` | **仅学术研究，禁商用** |
 
 ---
 
@@ -34,15 +33,11 @@ lanchong-retouch/
 │   ├── lanchong-weights-q8.zip
 │   └── lanchong-translate-opus.zip
 └── apps/
-    ├── android/                             # 无权重目录，app 内导入 zip
-    └── macos/
-        └── VeraRetouchCore/
-            └── model/                       # macOS 权重（.gitignore）
+    └── android/                             # 无权重目录，app 内导入 zip
 ```
 
 规则：
 - Android 权重统一放根目录 `models/`，通过 app「设置 → 模型管理」导入。
-- macOS 权重必须放 `apps/macos/VeraRetouchCore/model/`，与 `VeraRetouchCore.swift` 同级。
 - 中间产物（ONNX、GGUF、safetensors）放 `tools/<模型名>/` 下的临时目录，
   已被 `.gitignore` 覆盖（`*.onnx`、`*.gguf`、`*.safetensors`）。
 
@@ -52,7 +47,7 @@ lanchong-retouch/
 
 ### 4.1 直接下载（推荐给使用者）
 
-见各端构建文档与 [tools/README.md](../tools/README.md)。
+见 [build-android.md](build-android.md) 与 [tools/README.md](../tools/README.md)。
 
 ### 4.2 从原始权重转换（推荐给维护者）
 
@@ -94,7 +89,7 @@ shasum -a 256 models/*.zip
 ### 5.1 VeraRetouch（高风险）
 
 - 代码 Apache-2.0，但**权重仅限学术研究，禁止商业用途**。
-- 因此：**不得公开发布包含该权重的 APK/DMG**，也不得在 Release 中提供权重下载。
+- 因此：**不得公开发布包含该权重的 APK**，也不得在 Release 中提供权重下载。
 - 发布 Android 应用时，用户需自行在本地导入权重。
 - 商用前必须：取得权利方书面授权，或更换为可商用模型。
 
