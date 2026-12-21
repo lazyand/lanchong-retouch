@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -117,15 +118,8 @@ internal fun SettingsScreen(
 
     // retouchReady 由调用方走就绪唯一入口查清单传入（审计 P1-6），
     // 不再拿 missing.isEmpty() 当就绪绕过清单。
-    // 卡片左右边距对齐参考图约屏宽 4%（15dp）：主容器 padding 20dp，此处外扩 5dp/侧
+    // 卡片边距 15dp 由调用方页面 padding 给定，转场容器全幅不内缩（白柱根因修复 v2.3.23）
     PageHost(
-        modifier = Modifier.layout { measurable, constraints ->
-            val extra = 10.dp.roundToPx()
-            val placeable = measurable.measure(
-                constraints.copy(minWidth = constraints.maxWidth + extra,
-                    maxWidth = constraints.maxWidth + extra))
-            layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
-        },
         target = page,
         order = { if (it == SettingsPage.Root) 0 else 1 },
         background = LocalPalette.current.bg
@@ -139,49 +133,44 @@ internal fun SettingsScreen(
             when (current) {
                 SettingsPage.Root -> {
                     SettingsHeader("设置", onBack = onBack)
-                    CardBox(contentPadding = 20.dp) {
+                    SettingsCard() {
                         Column {
                             SettingsEntryRow(
                                 "模型管理",
-                                listOf(
-                                    "调色包" + if (retouchReady) "已就绪" else "未下载",
-                                    "构图包" + if (frameliteReady) "已就绪" else "未下载",
-                                    "翻译包" + if (hasTranslateModel) "已就绪" else "未下载"
-                                ).joinToString(" · ")
+"${listOf(retouchReady, frameliteReady, hasTranslateModel).count { it }}/3 已就绪"
                             , icon = "models") { page = SettingsPage.Models }
                             EntryDivider()
                             SettingsEntryRow("保存位置",
                                 if (SettingsStore.saveTreeUri(LocalContext.current) != null)
-                                    "自定义文件夹" else "相册 Pictures/懒虫调色",
-                                icon = "export") { page = SettingsPage.SaveLocation }
+                                    "自定义" else "相册",
+                                icon = "save") { page = SettingsPage.SaveLocation }
                             EntryDivider()
                             SettingsEntryRow("结果缓存",
                                 "上限 ${SettingsStore.cacheMaxEntries(LocalContext.current)} 条",
-                                icon = "retouch") { page = SettingsPage.ResultCachePage }
+                                icon = "cache") { page = SettingsPage.ResultCachePage }
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    CardBox(contentPadding = 20.dp) {
+                    SettingsCard() {
                         Column {
                             SettingsEntryRow("外观", appTheme.label, icon = "appearance") { page = SettingsPage.Appearance }
                             EntryDivider()
                             SettingsEntryRow(
                                 "调色",
-                                "LUT 预览 ${lutPreviewSize}³ / 导出 ${lutExportSize}³ · 智能构图" +
-                                    if (smartCropEnabled) "开" else "关"
+                                if (smartCropEnabled) "智能构图开" else "智能构图关"
                             , icon = "retouch") { page = SettingsPage.Retouch }
                             EntryDivider()
-                            SettingsEntryRow("导出与存储", "JPEG 质量 $jpegQuality", icon = "export") { page = SettingsPage.Export }
+                            SettingsEntryRow("导出与存储", "JPEG $jpegQuality", icon = "export") { page = SettingsPage.Export }
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    CardBox(contentPadding = 20.dp) {
+                    SettingsCard() {
                         Column {
-                            SettingsEntryRow("关于", "版本 ${BuildConfig.VERSION_NAME} · Apache-2.0 开源", icon = "about") {
+                            SettingsEntryRow("关于", "v${BuildConfig.VERSION_NAME}", icon = "about") {
                                 page = SettingsPage.About
                             }
                             EntryDivider()
-                            SettingsEntryRow("检查更新", "当前 v${BuildConfig.VERSION_NAME}", icon = "about") {
+                            SettingsEntryRow("检查更新", "当前 v${BuildConfig.VERSION_NAME}", icon = "update") {
                                 page = SettingsPage.Update
                             }
                         }
@@ -212,24 +201,24 @@ internal fun SettingsScreen(
                     SettingsHeader("外观", onBack = { page = SettingsPage.Root })
                     Text("选择界面主题，立即生效并保存。", color = Muted, fontSize = 13.sp)
                     Spacer(Modifier.height(12.dp))
-                    CardBox(contentPadding = 20.dp) {
+                    SettingsCard() {
                         Column {
                             AppTheme.entries.forEachIndexed { index, theme ->
-                                if (index > 0) Spacer(Modifier.height(8.dp))
+                                if (index > 0) Box(
+                                    Modifier.fillMaxWidth().height(1.dp).background(Line))
                                 val selected = theme == appTheme
                                 Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                                        .background(if (selected) ChipBg else SegBg)
+                                    Modifier.fillMaxWidth()
                                         .clickable { onThemeChange(theme) }
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        .height(64.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(theme.label, color = if (selected) Primary else Ink,
-                                        fontSize = 15.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                                    Text(theme.label, color = Ink,
+                                        fontSize = 17.sp)
                                     Spacer(Modifier.weight(1f))
-                                    if (selected) Text("✓", color = Primary, fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold)
+                                    if (selected) Icon(SettingsIcons.Check,
+                                        contentDescription = null, tint = Primary,
+                                        modifier = Modifier.width(22.dp).height(22.dp))
                                 }
                             }
                         }
@@ -251,10 +240,10 @@ internal fun SettingsScreen(
                 )
                 SettingsPage.Export -> {
                     SettingsHeader("导出与存储", onBack = { page = SettingsPage.Root })
-                    CardBox(contentPadding = 20.dp) {
+                    SettingsCard(verticalPadding = 18.dp) {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("JPEG 保存质量", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                Text("JPEG 保存质量", color = Ink, fontSize = 17.sp)
                                 Spacer(Modifier.weight(1f))
                                 Text("$jpegQuality", color = Primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -272,9 +261,9 @@ internal fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    CardBox(contentPadding = 20.dp) {
+                    SettingsCard(verticalPadding = 18.dp) {
                         Column {
-                            Text("权重占用", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                            Text("权重占用", color = Ink, fontSize = 17.sp)
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 "调色权重 ${ModelStore.formatSize(modelFiles.sumOf { it.length() })}" +
@@ -304,12 +293,11 @@ internal fun SettingsScreen(
 }
 
 /**
- * 设置页头（规格第 17 节，参照视频）：返回箭头单独一行，
- * 其下大标题左对齐 28sp 粗体。一级/二级统一。
+ * 设置页头：一级/二级统一，圆形返回按钮左上、标题居中。
  */
 @Composable
 private fun SettingsHeader(title: String, onBack: () -> Unit) {
-    // 参考图样式：圆形白底返回按钮左上、标题居中粗黑
+    // 圆形白底返回按钮左上、标题居中粗黑
     Box(Modifier.fillMaxWidth().height(52.dp)) {
         Box(
             Modifier.width(48.dp).height(48.dp)
@@ -318,7 +306,11 @@ private fun SettingsHeader(title: String, onBack: () -> Unit) {
                 .border(1.dp, Line, RoundedCornerShape(999.dp))
                 .clickable { onClickBack(onBack) },
             contentAlignment = Alignment.Center
-        ) { Text("‹", color = Ink, fontSize = 26.sp) }
+        ) {
+            Icon(SettingsIcons.Back,
+                contentDescription = "返回", tint = Ink,
+                modifier = Modifier.width(26.dp).height(26.dp))
+        }
         Text(
             title, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.Center)
@@ -329,99 +321,70 @@ private fun SettingsHeader(title: String, onBack: () -> Unit) {
 
 private fun onClickBack(onBack: () -> Unit) = onBack()
 
-/** 分组小标题：13sp 灰色左对齐，卡片上方（规格第 17 节）。 */
+/** 分组小标题：13sp 灰色左对齐，卡片上方。 */
 @Composable
 private fun GroupLabel(text: String) {
     Text(text, color = Muted, fontSize = 13.sp)
     Spacer(Modifier.height(8.dp))
 }
 
-/** 行内线性图标：36dp 浅灰圆底 + 主蓝线条图形（Canvas 自绘，不引图标库）。 */
+/**
+ * 行内图标：自研手绘矢量图标（24 视口、线宽 2、圆角端点），28dp 显示，
+ * 黑色方正整齐。
+ */
 @Composable
 private fun SettingsRowIcon(kind: String) {
-    Box(
-        Modifier.width(28.dp).height(28.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        val c = Ink
-        androidx.compose.foundation.Canvas(Modifier.width(26.dp).height(26.dp)) {
-            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f)
-            when (kind) {
-                "models" -> { // 立方体
-                    drawRect(c, topLeft = androidx.compose.ui.geometry.Offset(size.width*0.2f, size.height*0.2f),
-                        size = androidx.compose.ui.geometry.Size(size.width*0.6f, size.height*0.6f), style = stroke)
-                    drawLine(c, androidx.compose.ui.geometry.Offset(size.width*0.2f, size.height*0.2f),
-                        androidx.compose.ui.geometry.Offset(size.width*0.5f, size.height*0.5f), strokeWidth = 1.8f)
-                    drawLine(c, androidx.compose.ui.geometry.Offset(size.width*0.8f, size.height*0.2f),
-                        androidx.compose.ui.geometry.Offset(size.width*0.5f, size.height*0.5f), strokeWidth = 1.8f)
-                }
-                "appearance" -> { // 太阳
-                    drawCircle(c, radius = size.minDimension*0.22f, style = stroke)
-                    for (i in 0 until 8) {
-                        val a = i * Math.PI / 4
-                        drawLine(c,
-                            androidx.compose.ui.geometry.Offset(
-                                center.x + (size.minDimension*0.32f * kotlin.math.cos(a)).toFloat(),
-                                center.y + (size.minDimension*0.32f * kotlin.math.sin(a)).toFloat()),
-                            androidx.compose.ui.geometry.Offset(
-                                center.x + (size.minDimension*0.44f * kotlin.math.cos(a)).toFloat(),
-                                center.y + (size.minDimension*0.44f * kotlin.math.sin(a)).toFloat()),
-                            strokeWidth = 1.8f)
-                    }
-                }
-                "retouch" -> { // 滑杆
-                    listOf(0.3f, 0.5f, 0.7f).forEachIndexed { i, y ->
-                        drawLine(c, androidx.compose.ui.geometry.Offset(size.width*0.15f, size.height*y),
-                            androidx.compose.ui.geometry.Offset(size.width*0.85f, size.height*y), strokeWidth = 1.8f)
-                        drawCircle(c, radius = 3f,
-                            center = androidx.compose.ui.geometry.Offset(size.width*(0.35f + i*0.15f), size.height*y))
-                    }
-                }
-                "export" -> { // 文件夹
-                    drawRect(c, topLeft = androidx.compose.ui.geometry.Offset(size.width*0.12f, size.height*0.28f),
-                        size = androidx.compose.ui.geometry.Size(size.width*0.76f, size.height*0.5f), style = stroke)
-                    drawLine(c, androidx.compose.ui.geometry.Offset(size.width*0.12f, size.height*0.28f),
-                        androidx.compose.ui.geometry.Offset(size.width*0.4f, size.height*0.28f), strokeWidth = 1.8f)
-                }
-                else -> { // 信息 i
-                    drawCircle(c, radius = size.minDimension*0.4f, style = stroke)
-                    drawCircle(c, radius = 2f,
-                        center = androidx.compose.ui.geometry.Offset(center.x, size.height*0.32f))
-                    drawLine(c, androidx.compose.ui.geometry.Offset(center.x, size.height*0.45f),
-                        androidx.compose.ui.geometry.Offset(center.x, size.height*0.68f), strokeWidth = 2f)
-                }
-            }
-        }
-    }
+    Icon(SettingsIcons.byKind(kind), contentDescription = null, tint = Ink,
+        modifier = Modifier.width(28.dp).height(28.dp))
 }
 
-/** 一级入口行（规格第 17 节）：图标 + 标题/副标题 + 右侧 ›，行高约 64dp。 */
+/**
+ * 设置分组卡：扁平白卡、无阴影、圆角 28dp，
+ * 内边距横 16dp 竖 6dp。行内为左图标单行标题加右侧状态值，
+ * 图标为自研手绘矢量（ui/SettingsIcons.kt）。
+ */
+@Composable
+private fun SettingsCard(
+    bg: androidx.compose.ui.graphics.Color? = null,
+    verticalPadding: androidx.compose.ui.unit.Dp = 6.dp,
+    content: @Composable () -> Unit
+) {
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(bg ?: LocalPalette.current.card)
+            .padding(horizontal = 16.dp, vertical = verticalPadding)
+    ) { content() }
+}
+
+/** 一级入口行：28dp 图标 + 17sp 单行标题 + 右侧 15sp 灰状态值 + ›，行高 64dp。 */
 @Composable
 private fun SettingsEntryRow(
     title: String, summary: String, icon: String = "info", onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+        Modifier.fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 0.dp, vertical = 12.dp),
+            .height(64.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SettingsRowIcon(icon)
         Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(2.dp))
-            Text(summary, color = Muted, fontSize = 12.sp)
-        }
-        Text("›", color = Muted, fontSize = 20.sp, fontWeight = FontWeight.Light)
+        Text(title, color = Ink, fontSize = 17.sp, maxLines = 1)
+        Spacer(Modifier.weight(1f))
+        Text(summary, color = Muted, fontSize = 15.sp, maxLines = 1)
+        Spacer(Modifier.width(6.dp))
+        Icon(SettingsIcons.Chevron,
+            contentDescription = null, tint = Muted,
+            modifier = Modifier.width(20.dp).height(20.dp))
     }
 }
 
 @Composable
 private fun EntryDivider() {
-    // 分割线内缩对齐标题起始（图标 36 + 间距 14 + 行 padding 4 ≈ 54dp）
+    // 分割线几乎贯穿卡片：左起图标左缘、右至 chevron 前
     Box(
-        Modifier.fillMaxWidth().padding(start = 44.dp, end = 0.dp)
+        Modifier.fillMaxWidth().padding(start = 0.dp, end = 26.dp)
             .height(1.dp).background(Line)
     )
 }
@@ -531,7 +494,7 @@ private fun ModelPackCard(
     val partial = remember(progress?.state, ready) {
         if (progress == null) ModelDownloader.partialBytes(context, pack) else progress.downloadedBytes
     }
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(pack.title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -627,10 +590,10 @@ private fun RetouchSettingsPage(
     SettingsHeader("调色", onBack = onBack)
     Text("构图、提示词、分析翻译与导出精度。", color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
     Spacer(Modifier.height(12.dp))
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("先智能构图再调色", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text("先智能构图再调色", color = Ink, fontSize = 17.sp)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (smartCropEnabled) {
@@ -652,7 +615,7 @@ private fun RetouchSettingsPage(
     }
     Spacer(Modifier.height(12.dp))
     var draft by remember(promptText) { mutableStateOf(promptText) }
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Column {
             OutlinedTextField(
                 value = draft,
@@ -682,7 +645,7 @@ private fun RetouchSettingsPage(
         }
     }
     Spacer(Modifier.height(10.dp))
-    CardBox(bg = AmberBg, borderColor = AmberLine) {
+    SettingsCard(bg = AmberBg) {
         Text(
             "风险提示：模型靠这段指令输出三个调色 token 来生成调色方案。" +
                 "大改指令（尤其删掉要求输出 retouch tokens、或改成中文指令）" +
@@ -692,10 +655,10 @@ private fun RetouchSettingsPage(
         )
     }
     Spacer(Modifier.height(12.dp))
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("完成后翻译成中文", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text("完成后翻译成中文", color = Ink, fontSize = 17.sp)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (translateEnabled) {
@@ -715,9 +678,9 @@ private fun RetouchSettingsPage(
         }
     }
     Spacer(Modifier.height(12.dp))
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Column {
-            Text("LUT 精度", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("LUT 精度", color = Ink, fontSize = 17.sp)
             Spacer(Modifier.height(6.dp))
             Text(
                 "数值越大，色彩过渡越细腻，但渲染越慢。预览用低档更快出图；" +
@@ -737,7 +700,7 @@ private fun RetouchSettingsPage(
 @Composable
 private fun AboutSettingsPage(onBack: () -> Unit) {
     SettingsHeader("关于懒虫调色", onBack = onBack)
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Column {
             val ctx = LocalContext.current
             var refresh by remember { mutableStateOf(0) }
@@ -748,7 +711,7 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
                 ctx.getSystemService(android.os.PowerManager::class.java)
                     ?.isIgnoringBatteryOptimizations(ctx.packageName) == true
             }
-            Text("后台运行", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("后台运行", color = Ink, fontSize = 17.sp)
             Spacer(Modifier.height(6.dp))
             Text(
                 "切后台/黑屏继续调色需要下面两项都打开。小米 HyperOS 在通知被关时" +
@@ -858,9 +821,9 @@ private fun LutSizeRow(label: String, selected: Int, onSelect: (Int) -> Unit) {
 private fun UpdateCard() {
     val ctx = LocalContext.current
     val state by com.lanchong.app.data.AppUpdater.state.collectAsState()
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Column {
-            Text("检查更新", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("检查更新", color = Ink, fontSize = 17.sp)
             Spacer(Modifier.height(6.dp))
             Text(
                 "当前版本 v${BuildConfig.VERSION_NAME}。点检查才会联网查 GitHub 最新版，" +
@@ -960,9 +923,9 @@ private fun SaveLocationCard() {
             treeUri = uri.toString()
         }
     }
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Column {
-            Text("保存位置", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("保存位置", color = Ink, fontSize = 17.sp)
             Spacer(Modifier.height(6.dp))
             Text(
                 if (treeUri == null) {
@@ -1023,9 +986,9 @@ private fun ResultCacheCard() {
         }
         bytes = b; count = c
     }
-    CardBox(contentPadding = 20.dp) {
+    SettingsCard(verticalPadding = 18.dp) {
         Column {
-            Text("调色结果缓存", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("调色结果缓存", color = Ink, fontSize = 17.sp)
             Spacer(Modifier.height(6.dp))
             Text(
                 "同一张图同配置再次调色直接载入上次结果，不重跑模型。" +
@@ -1035,7 +998,7 @@ private fun ResultCacheCard() {
             )
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("缓存条数上限", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text("缓存条数上限", color = Ink, fontSize = 17.sp)
                 Spacer(Modifier.weight(1f))
                 Text(if (maxEntries == 0) "关闭" else "$maxEntries 条",
                     color = Primary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

@@ -400,7 +400,10 @@ object SettingsStore {
     }
 
     fun translate(context: Context): Boolean =
-        safe(true) { prefs(context).getBoolean(KEY_TRANSLATE, true) }
+        // 坏类型/缺失回退默认开（TranslatePolicy.fromStored）
+        safe(TranslatePolicy.DEFAULT_ENABLED) {
+            TranslatePolicy.fromStored(prefs(context).all[KEY_TRANSLATE])
+        }
 
     fun setTranslate(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_TRANSLATE, value).apply()

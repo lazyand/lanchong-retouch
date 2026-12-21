@@ -57,8 +57,9 @@ import kotlin.math.roundToInt
 
 /**
  * 全屏详情（HyperOS 浅色风格）：浅灰底、图片居中完整等比、顶部返回/分享、底部工具条。
- * - 分界线模式：竖直分界线可左右拖动，线左未调色图、线右调色图；拖动只移线不缩放。
- * - 非分界线模式：双指缩放、拖动平移、双击放大/还原，反复查看调色结果。
+ * - 调色完成先到本页，默认分界线对比前后：竖直分界线可左右拖动，
+ *   线左未调色图、线右调色图；拖动只移线不缩放，单击图片本身进沉浸看图。
+ * - 非分界线模式：双指缩放、拖动平移、双击放大/还原，单击图片进沉浸看图。
  * - 「按住看原图」：按住覆盖显示真原图（未裁剪未调色），松开恢复当前
  *   显示（结果图/分界线状态与缩放均不受影响）。与分界线左图「调色前」
  *   （裁剪后未调色）是两回事，文案分开标注。
@@ -73,9 +74,16 @@ fun DetailScreen(
     sourceLabel: String = "原图",
     sharing: Boolean,
     onBack: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    /** 单击图片本身进沉浸看图（拖分界线不触发） */
+    onImageClick: () -> Unit = {},
+    onSave: () -> Unit = {},
+    saving: Boolean = false,
+    /** 重新调色：回已选图改配置再开始 */
+    onRegrade: () -> Unit = {}
 ) {
-    var dividerMode by remember { mutableStateOf(false) }
+    // 默认进分界线对比（调色完成先对比前后）；无调色前图时退回单图
+    var dividerMode by remember { mutableStateOf(sourceBitmap != null) }
     var showOriginal by remember { mutableStateOf(false) }
     var dividerFraction by remember { mutableFloatStateOf(0.5f) }
     var scale by remember { mutableFloatStateOf(1f) }
@@ -162,7 +170,12 @@ fun DetailScreen(
                         }
                         .then(
                             if (dividerMode) {
-                                Modifier.pointerInput(rectW) {
+                                Modifier
+                                    // 单击图片进沉浸；拖动移线时 tap 取消不误触
+                                    .pointerInput(Unit) {
+                                        detectTapGestures(onTap = { onImageClick() })
+                                    }
+                                    .pointerInput(rectW) {
                                     detectDragGestures(
                                         onDragStart = { pos ->
                                             dividerFraction =
@@ -178,18 +191,20 @@ fun DetailScreen(
                             } else {
                                 Modifier
                                     .pointerInput(rectW, rectH) {
-                                        detectTransformGestures { _, pan, zoom, _ ->
+                                        detectTransformGestures { centroid, pan, zoom, _ ->
+                                            // 以双指中心为锚缩放（与沉浸页同逻辑）
                                             val newScale = (scale * zoom).coerceIn(1f, 5f)
+                                            val effZoom = newScale / scale
+                                            val center = Offset(rectW / 2f, rectH / 2f)
+                                            val anchored = (centroid - center) *
+                                                (1f - effZoom) + offset * effZoom + pan
                                             scale = newScale
-                                            offset = clampOffset(
-                                                if (newScale == 1f) Offset.Zero
-                                                else offset + pan,
-                                                newScale
-                                            )
+                                            offset = clampOffset(anchored, newScale)
                                         }
                                     }
                                     .pointerInput(Unit) {
                                         detectTapGestures(
+                                            onTap = { onImageClick() },
                                             onDoubleTap = {
                                                 if (scale > 1f) {
                                                     scale = 1f
@@ -368,14 +383,46 @@ fun DetailScreen(
                     )
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement =
+                    androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Primary)
+                        .clickable(enabled = !saving) { onSave() }
+                        .padding(horizontal = 26.dp, vertical = 11.dp)
+                ) {
+                    Text(
+                        if (saving) "保存中…" else "保存副本",
+                        color = Color.White, fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(CardColor)
+                        .clickable { onRegrade() }
+                        .padding(horizontal = 22.dp, vertical = 11.dp)
+                ) {
+                    Text(
+                        "重新调色", color = Ink, fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
             if (!landscape) {
             Spacer(Modifier.height(8.dp))
             Text(
                 when {
                     showOriginal -> "真原图：未裁剪、未调色；松开恢复"
                     !dividerAvailable -> "${sourceLabel}不可用，无法对比；双指缩放、双击还原"
-                    dividerMode -> "左右拖动分界线：左$sourceLabel · 右调色后；按住看真原图"
-                    else -> "双指缩放 · 拖动查看 · 双击还原 · 按住看原图"
+                    dividerMode -> "左右拖动分界线对比前后 · 单击图片沉浸看图 · 按住看真原图"
+                    else -> "单击图片沉浸看图 · 双指缩放 · 双击还原 · 按住看原图"
                 },
                 color = Muted, fontSize = 13.sp
             )

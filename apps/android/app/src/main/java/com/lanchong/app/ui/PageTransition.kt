@@ -1,89 +1,68 @@
 package com.lanchong.app.ui
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import kotlin.math.max
 
 /**
- * 页面转场唯一入口（规格第 16 节，2026-12-21 晚重写）：
- * 单一覆盖进度状态机，任意时刻最多两页参与（下层页 + 上层页），
- * 上层页全不透明自右滑入/右滑退出，下层页内容轻微缩小+压暗，
- * 但下层背景容器不缩放、全屏垫底——四边永不露白柱/黑边。
- * 连点打断：返回键中途反向进度不跳变；第三方目标排队只认最后一个；
- * 动画期间点击被透明层吞掉防抖（系统返回不经点击层，照常生效）。
+ * 页面转场唯一入口（官方 AnimatedContent）：
+ *
+ * 用官方 AnimatedContent，铁律：内容 lambda 只按传入的 page 参数渲染，
+ * 绝不读外层状态变量——转场中新旧两页同时在屏，读外层会让两页都
+ * 渲染成新页，文字重叠成残影。打断/连点由 AnimatedContent 内部处理：新目标到达
+ * 时从当前动画位置重定向，不叠第三页。
+ *
+ * 视觉：前进时新页自右全宽滑入覆盖（zIndex 在上），旧页静止；
+ * 返回当前页右滑退出在上层，上一页静止露出。旧页/上一页绝不
+ * 平移——此前左移四分之一屏视差使左侧露出容器背景成白柱
+ * 静止页全幅垫底，任意时刻不露边。
+ *
+ * 性能：
+ * - 纯不透明滑入覆盖：两页全程 alpha=1，旧页只平移视差不淡出。
+ *   此前旧页 fadeOut 至 0.85 使双页同屏走 alpha 合成，GPU 每帧对
+ *   两张全屏图层做混合，且半透明旧页文字透出显脏。压暗如需恢复，
+ *   用独立遮罩层，不动页面 alpha。
+ * - 去掉 CompositingStrategy.Offscreen：全屏离屏缓冲每帧多一次
+ *   全屏写+读；平移走 slide 过渡的 graphicsLayer 硬件层即可。
+ * - 转场容器与每页 clipToBounds：滑出部分不参与绘制。
+ * - 250ms 强调减速：帧数少、收尾干脆。
  */
-object TransitionLogic {
+object PageTransitionLogic {
+    /** 前进为 true（目标层级 >= 当前），返回为 false */
+    fun <T> isForward(initial: T, target: T, order: (T) -> Int): Boolean =
+        order(target) >= order(initial)
 
-    /** lower=下层页，upper=上层页（null=静止），goal=覆盖进度终点 1f/0f，pending=排队目标 */
-    data class State<T>(
-        val lower: T,
-        val upper: T? = null,
-        val goal: Float = 1f,
-        val pending: T? = null
-    ) {
-        val settled: T get() = if (upper == null) lower else if (goal == 1f) upper else lower
-        val animating: Boolean get() = upper != null
-    }
+    /** 静止页位移恒为 0：平移必露边成白柱，禁止视差 */
+    fun staticOffset(width: Int): Int = 0
 
-    fun <T> navigate(state: State<T>, target: T, order: (T) -> Int): State<T> {
-        val upper = state.upper
-        if (upper == null) {
-            if (target == state.lower) return state
-            return if (order(target) >= order(state.lower)) {
-                State(lower = state.lower, upper = target, goal = 1f)
-            } else {
-                // 返回：当前页变上层右滑退出，目标页在下层
-                State(lower = target, upper = state.lower, goal = 0f)
-            }
-        }
-        return when (target) {
-            upper -> state.copy(goal = 1f, pending = null)
-            state.lower -> state.copy(goal = 0f, pending = null)
-            else -> state.copy(pending = target) // 只认最后一个目标
-        }
-    }
-
-    /** 动画到达终点后结算；有排队目标且不同于落定页则立即续航 */
-    fun <T> onSettled(state: State<T>, order: (T) -> Int): State<T> {
-        val landed = state.settled
-        val pending = state.pending
-        val idle = State(lower = landed)
-        return if (pending != null && pending != landed) navigate(idle, pending, order) else idle
-    }
-
-    // ---- 几何（纯函数，帧检查测试锁死覆盖性）----
-    /** 上层页左边缘 x：p=1 全覆盖，p=0 完全在右外 */
-    fun upperLeftEdge(width: Float, p: Float): Float = width * (1f - p.coerceIn(0f, 1f))
-    /** 下层内容缩放（仅内容，背景容器不缩放故不露边） */
-    fun lowerContentScale(p: Float): Float = 1f - 0.06f * p.coerceIn(0f, 1f)
-    /** 下层压暗层透明度 */
-    fun lowerScrimAlpha(p: Float): Float = 0.18f * p.coerceIn(0f, 1f)
-    /** 任意进度下全屏是否被不透明层覆盖：下层背景全幅 + 上层覆盖右部，恒真 */
-    fun fullyCovered(width: Float, p: Float): Boolean =
-        width > 0f && upperLeftEdge(width, p) <= width
+    /** 两页全程不透明：禁止 fade，alpha 合成是卡顿与透字来源 */
+    const val PAGE_ALPHA = 1f
+    /** 250ms + 强调减速曲线：起步快、收尾干脆（v2.3.21） */
+    const val DURATION_MS = 250
 }
+
+/** 转场进行中为 true：页面内 Haze 模糊/卡片阴影据此临时关闭，
+ *  避免逐帧重算 backdrop blur 与阴影离屏渲染（v2.3.20）。 */
+val LocalPageTransitionRunning = compositionLocalOf { false }
 
 @Composable
 fun <T> PageHost(
@@ -94,78 +73,43 @@ fun <T> PageHost(
     fillHeight: Boolean = false,
     content: @Composable (T) -> Unit
 ) {
-    var state by remember { mutableStateOf(TransitionLogic.State(lower = target)) }
-    val coverage = remember { Animatable(1f) }
-
-    LaunchedEffect(target) {
-        if (target != state.settled || state.pending != null) {
-            state = TransitionLogic.navigate(state, target, order)
-        }
-    }
-    LaunchedEffect(state.upper, state.goal) {
-        val upper = state.upper ?: return@LaunchedEffect
-        // 新动画起点：前进从 0 覆盖，返回从 1 退出；中途反向时保留当前进度不跳变
-        if (coverage.value == state.goal) {
-            // 刚启动且进度恰在终点对侧之外时校正起点
-        }
-        val startFresh = (state.goal == 1f && coverage.value == 1f && state.pending == null) ||
-            (state.goal == 0f && coverage.value == 0f)
-        if (startFresh) coverage.snapTo(1f - state.goal)
-        coverage.animateTo(state.goal, tween(300, easing = FastOutSlowInEasing))
-        // animateTo 被新目标取消时抛 CancellationException，不会走到结算
-        state = TransitionLogic.onSettled(state, order)
-    }
-
-    val density = LocalDensity.current
-    var lowerH by remember { mutableIntStateOf(0) }
-    var upperH by remember { mutableIntStateOf(0) }
-    val boxModifier = if (fillHeight) {
-        modifier.fillMaxSize()
-    } else {
-        val h = max(lowerH, if (state.animating) upperH else 0)
-        if (h > 0) modifier.fillMaxWidth().height(with(density) { h.toDp() })
-        else modifier.fillMaxWidth()
-    }
-
-    Box(boxModifier.background(background)) {
-        // 下层页：背景容器全幅不缩放，内容缩放+压暗
-        Box(
-            Modifier
-                .then(if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-                .background(background)
-                .onSizeChanged { lowerH = it.height }
-                .zIndex(0f)
-        ) {
-            Box(Modifier.graphicsLayer {
-                val p = if (state.animating) coverage.value else 0f
-                val s = TransitionLogic.lowerContentScale(p)
-                scaleX = s; scaleY = s
-            }) { content(state.lower) }
-            if (state.animating) {
-                Box(Modifier.matchParentSize().graphicsLayer {
-                    alpha = TransitionLogic.lowerScrimAlpha(coverage.value)
-                }.background(Color.Black))
+    val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+        PageTransitionLogic.DURATION_MS, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    )
+    AnimatedContent(
+        targetState = target,
+        transitionSpec = {
+            val forward = PageTransitionLogic.isForward(initialState, targetState, order)
+            // 纯平移、无 fade：两页 alpha 恒为 1，只做硬件层平移合成
+            val transform: ContentTransform = if (forward) {
+                // 新页滑入覆盖，旧页静止全幅垫底
+                slideInHorizontally(slideSpec) { it } togetherWith ExitTransition.None
+            } else {
+                // 上一页静止露出，退出页右滑
+                EnterTransition.None togetherWith slideOutHorizontally(slideSpec) { it }
             }
-        }
-        // 上层页：全不透明滑入覆盖，左边缘带阴影分界
-        state.upper?.let { upper ->
+            transform.apply {
+                // 前进新页在上覆盖；返回退出页在上，上一页在下露出
+                targetContentZIndex = if (forward) 1f else -1f
+            }.using(SizeTransform(clip = true) { _, _ -> snap() })
+        },
+        modifier = modifier.clipToBounds().background(background),
+        label = "pageTransition"
+    ) { page ->
+        // 只按 page 参数渲染（官方铁律），不读外层 target
+        CompositionLocalProvider(
+            LocalPageTransitionRunning provides transition.isRunning
+        ) {
             Box(
                 Modifier
                     .then(if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-                    .onSizeChanged { upperH = it.height }
-                    .zIndex(1f)
-                    .graphicsLayer {
-                        translationX = TransitionLogic.upperLeftEdge(size.width, coverage.value)
-                        shadowElevation = 24f
-                    }
+                    .clipToBounds()
+                    // 全屏层提升为硬件层（默认 Auto 合成，非 Offscreen）：
+                    // 转场平移只移动已栅格化图层。内层滚动页高度可能超
+                    // 纹理上限，不提升，靠 slide 过渡自身的图层平移。
+                    .then(if (fillHeight) Modifier.graphicsLayer { } else Modifier)
                     .background(background)
-            ) { content(upper) }
-            // 动画期间吞点击防连点叠页；系统返回键不经此层
-            Box(
-                Modifier.matchParentSize().zIndex(2f).pointerInput(Unit) {
-                    detectTapGestures { }
-                }
-            )
+            ) { content(page) }
         }
     }
 }
