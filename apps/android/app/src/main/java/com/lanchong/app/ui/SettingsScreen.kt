@@ -65,8 +65,9 @@ import kotlin.math.roundToInt
 
 /** 设置二级页。 */
 private enum class SettingsPage(val title: String) {
-    Root("设置"), Models("模型管理"), Appearance("外观"),
-    Retouch("调色"), Export("导出与存储"), About("关于懒虫调色")
+    Root("设置"), Models("模型管理"), SaveLocation("保存位置"),
+    ResultCachePage("结果缓存"), Appearance("外观"),
+    Retouch("调色"), Export("导出与存储"), About("关于"), Update("检查更新")
 }
 
 /**
@@ -131,7 +132,7 @@ internal fun SettingsScreen(
             when (current) {
                 SettingsPage.Root -> {
                     SettingsHeader("设置", onBack = onBack)
-                    GroupLabel("通用")
+                    GroupLabel("模型与文件")
                     CardBox {
                         Column {
                             SettingsEntryRow(
@@ -143,31 +144,42 @@ internal fun SettingsScreen(
                                 ).joinToString(" · ")
                             , icon = "models") { page = SettingsPage.Models }
                             EntryDivider()
-                            SettingsEntryRow("外观", appTheme.label, icon = "appearance") { page = SettingsPage.Appearance }
+                            SettingsEntryRow("保存位置",
+                                if (SettingsStore.saveTreeUri(LocalContext.current) != null)
+                                    "自定义文件夹" else "相册 Pictures/懒虫调色",
+                                icon = "export") { page = SettingsPage.SaveLocation }
+                            EntryDivider()
+                            SettingsEntryRow("结果缓存",
+                                "上限 ${SettingsStore.cacheMaxEntries(LocalContext.current)} 条",
+                                icon = "retouch") { page = SettingsPage.ResultCachePage }
                         }
                     }
-                    Spacer(Modifier.height(20.dp))
-                    GroupLabel("调色与导出")
+                    Spacer(Modifier.height(16.dp))
+                    GroupLabel("界面与调色")
                     CardBox {
                         Column {
+                            SettingsEntryRow("外观", appTheme.label, icon = "appearance") { page = SettingsPage.Appearance }
+                            EntryDivider()
                             SettingsEntryRow(
                                 "调色",
                                 "LUT 预览 ${lutPreviewSize}³ / 导出 ${lutExportSize}³ · 智能构图" +
                                     if (smartCropEnabled) "开" else "关"
                             , icon = "retouch") { page = SettingsPage.Retouch }
                             EntryDivider()
-                            SettingsEntryRow(
-                                "导出与存储",
-                                (if (SettingsStore.saveTreeUri(LocalContext.current) != null)
-                                    "保存到自定义目录" else "保存到 Pictures/懒虫调色") +
-                                    " · JPEG 质量 $jpegQuality"
-                            , icon = "export") { page = SettingsPage.Export }
+                            SettingsEntryRow("导出与存储", "JPEG 质量 $jpegQuality", icon = "export") { page = SettingsPage.Export }
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(16.dp))
+                    GroupLabel("关于")
                     CardBox {
-                        SettingsEntryRow("关于懒虫调色", "版本 ${BuildConfig.VERSION_NAME} · Apache-2.0 开源", icon = "about") {
-                            page = SettingsPage.About
+                        Column {
+                            SettingsEntryRow("关于", "版本 ${BuildConfig.VERSION_NAME} · Apache-2.0 开源", icon = "about") {
+                                page = SettingsPage.About
+                            }
+                            EntryDivider()
+                            SettingsEntryRow("检查更新", "当前 v${BuildConfig.VERSION_NAME}", icon = "about") {
+                                page = SettingsPage.Update
+                            }
                         }
                     }
                 }
@@ -236,11 +248,7 @@ internal fun SettingsScreen(
                 )
                 SettingsPage.Export -> {
                     SettingsHeader("导出与存储", onBack = { page = SettingsPage.Root })
-                    GroupLabel("保存")
-                    SaveLocationCard()
-                    Spacer(Modifier.height(12.dp))
-                    ResultCacheCard()
-                    Spacer(Modifier.height(12.dp))
+                    GroupLabel("格式与质量")
                     CardBox {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -274,6 +282,21 @@ internal fun SettingsScreen(
                             )
                         }
                     }
+                }
+                SettingsPage.SaveLocation -> {
+                    SettingsHeader("保存位置", onBack = { page = SettingsPage.Root })
+                    GroupLabel("保存到")
+                    SaveLocationCard()
+                }
+                SettingsPage.ResultCachePage -> {
+                    SettingsHeader("结果缓存", onBack = { page = SettingsPage.Root })
+                    GroupLabel("缓存")
+                    ResultCacheCard()
+                }
+                SettingsPage.Update -> {
+                    SettingsHeader("检查更新", onBack = { page = SettingsPage.Root })
+                    GroupLabel("版本")
+                    UpdateCard()
                 }
                 SettingsPage.About -> AboutSettingsPage(onBack = { page = SettingsPage.Root })
             }
@@ -786,8 +809,6 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
             }
         }
     }
-    Spacer(Modifier.height(12.dp))
-    UpdateCard()
     Spacer(Modifier.height(12.dp))
     Text(
         "懒虫调色 v${BuildConfig.VERSION_NAME} · Apache-2.0 开源 · 照片与调色全程本地处理，不出手机；" +
