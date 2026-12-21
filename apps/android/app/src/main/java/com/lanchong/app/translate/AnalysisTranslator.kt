@@ -105,7 +105,7 @@ object AnalysisTranslator {
         var chunkIndex = 0
         sections.forEachIndexed { index, section ->
             if (isCancelled()) throw TranslateCancelled()
-            onStage("正在翻译成中文…（${index + 1}/${sections.size}）")
+            onStage(com.lanchong.app.data.TranslatePolicy.STAGE_TEXT)
             if (section.headingZh != null) {
                 if (out.isNotEmpty()) out.append("\n\n")
                 out.append(section.headingZh)

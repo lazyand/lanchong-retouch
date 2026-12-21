@@ -113,24 +113,86 @@ object ImageStore {
         return false
     }
 
+    /** 保存结果：落点 Uri、是否用了自定义目录、是否因自定义失效回退相册。 */
+    data class SaveResult(val uri: Uri, val usedCustomDir: Boolean, val fellBack: Boolean)
+
     /**
-     * 保存调色结果图到 Pictures/懒虫调色，永不覆盖原图。quality 来自设置。
-     * asPng=true（源图含透明像素）时按 PNG 保存保留透明通道，不再无提示转 JPEG。
+     * 保存调色结果图，永不覆盖原图/已有文件。设了自定义目录（规格第 14 节）
+     * 先写该目录（同名自动改名）；授权失效/写入失败回退相册
+     * Pictures/懒虫调色 并在结果里标 fellBack 供界面提示，不丢图不静默。
+     * asPng=true（源图含透明像素）时按 PNG 保存保留透明通道。
      */
     fun saveBitmap(
         context: Context, bitmap: Bitmap, quality: Int = 95, asPng: Boolean = false
+    ): SaveResult? {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val desired = if (asPng) "lanchong_$stamp.png" else "lanchong_$stamp.jpg"
+        val mime = if (asPng) "image/png" else "image/jpeg"
+        val treeUriText = SettingsStore.saveTreeUri(context)
+        if (treeUriText != null) {
+            val custom = runCatching {
+                saveToTree(context, Uri.parse(treeUriText), desired, mime, bitmap, quality, asPng)
+            }.getOrNull()
+            if (custom != null) return SaveResult(custom, usedCustomDir = true, fellBack = false)
+            // 自定义失效：回退相册，fellBack 标给界面提示
+            val fallback = saveToGallery(context, desired, mime, bitmap, quality, asPng)
+                ?: return null
+            return SaveResult(fallback, usedCustomDir = false, fellBack = true)
+        }
+        val uri = saveToGallery(context, desired, mime, bitmap, quality, asPng)
+            ?: return null
+        return SaveResult(uri, usedCustomDir = false, fellBack = false)
+    }
+
+    /** 写 SAF 自定义目录：列已有名防同名覆盖，createDocument 后流式写入。 */
+    private fun saveToTree(
+        context: Context, treeUri: Uri, desired: String, mime: String,
+        bitmap: Bitmap, quality: Int, asPng: Boolean
     ): Uri? {
         val resolver = context.contentResolver
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val treeDocId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = android.provider.DocumentsContract
+            .buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+        val existing = mutableSetOf<String>()
+        resolver.query(
+            childrenUri,
+            arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) c.getString(0)?.let { existing += it }
+        }
+        val name = SaveLocationPolicy.uniqueName(desired, existing)
+        val parentUri = android.provider.DocumentsContract
+            .buildDocumentUriUsingTree(treeUri, treeDocId)
+        val docUri = android.provider.DocumentsContract.createDocument(
+            resolver, parentUri, mime, name
+        ) ?: return null
+        return try {
+            val output = resolver.openOutputStream(docUri)
+                ?: throw IllegalStateException("无法写入自定义目录")
+            output.use { outs ->
+                val format = if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                if (!bitmap.compress(format, quality.coerceIn(50, 100), outs)) {
+                    throw IllegalStateException("结果图编码失败")
+                }
+            }
+            docUri
+        } catch (e: Exception) {
+            runCatching {
+                android.provider.DocumentsContract.deleteDocument(resolver, docUri)
+            }
+            throw e
+        }
+    }
+
+    private fun saveToGallery(
+        context: Context, desired: String, mime: String,
+        bitmap: Bitmap, quality: Int, asPng: Boolean
+    ): Uri? {
+        val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(
-                MediaStore.Images.Media.DISPLAY_NAME,
-                if (asPng) "lanchong_$stamp.png" else "lanchong_$stamp.jpg"
-            )
-            put(
-                MediaStore.Images.Media.MIME_TYPE,
-                if (asPng) "image/png" else "image/jpeg"
-            )
+            put(MediaStore.Images.Media.DISPLAY_NAME, desired)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
@@ -215,6 +277,8 @@ object SettingsStore {
     private const val KEY_LUT_PREVIEW = "lut_preview_size"
     private const val KEY_LUT_EXPORT = "lut_export_size"
     private const val KEY_THEME = "app_theme"
+    private const val KEY_SAVE_TREE_URI = "save_tree_uri"
+    private const val KEY_CACHE_MAX_ENTRIES = "cache_max_entries"
 
     /** LUT 精度可选档位（边长，实际为 size³ 个采样点）；native decoder 上限 65。 */
     val LUT_SIZES = listOf(17, 33, 65)
@@ -244,6 +308,30 @@ object SettingsStore {
         ThemeGuard.normalize(
             safe<String?>(null) { prefs(context).getString(KEY_THEME, null) }
         )
+
+    /** 自定义保存目录（SAF tree Uri 字符串）；未设置/存值损坏返回 null 走默认相册。 */
+    fun saveTreeUri(context: Context): String? =
+        safe<String?>(null) { prefs(context).getString(KEY_SAVE_TREE_URI, null) }
+            .takeIf { SaveLocationPolicy.isPlausibleTreeUri(it) }
+
+    fun setSaveTreeUri(context: Context, value: String?) {
+        val e = prefs(context).edit()
+        if (value == null) e.remove(KEY_SAVE_TREE_URI)
+        else e.putString(KEY_SAVE_TREE_URI, value)
+        e.apply()
+    }
+
+    /** 缓存条数上限 0–20（0=关缓存），默认 20，坏值钳制。 */
+    fun cacheMaxEntries(context: Context): Int =
+        ResultCachePolicy.clampMaxEntries(
+            safe<Int?>(null) { prefs(context).getInt(KEY_CACHE_MAX_ENTRIES, ResultCachePolicy.MAX_ENTRIES) }
+        )
+
+    fun setCacheMaxEntries(context: Context, value: Int) {
+        prefs(context).edit()
+            .putInt(KEY_CACHE_MAX_ENTRIES, ResultCachePolicy.clampMaxEntries(value))
+            .apply()
+    }
 
     fun setTheme(context: Context, value: String) {
         prefs(context).edit().putString(KEY_THEME, value).apply()
@@ -312,7 +400,10 @@ object SettingsStore {
     }
 
     fun translate(context: Context): Boolean =
-        safe(true) { prefs(context).getBoolean(KEY_TRANSLATE, true) }
+        // 坏类型/缺失回退默认开（TranslatePolicy.fromStored）
+        safe(TranslatePolicy.DEFAULT_ENABLED) {
+            TranslatePolicy.fromStored(prefs(context).all[KEY_TRANSLATE])
+        }
 
     fun setTranslate(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_TRANSLATE, value).apply()

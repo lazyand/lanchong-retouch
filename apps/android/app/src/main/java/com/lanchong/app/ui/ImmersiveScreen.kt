@@ -11,7 +11,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,7 +38,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -67,8 +64,6 @@ internal fun ImmersiveScreen(
     bitmap: Bitmap,
     title: String,
     subtitle: String,
-    canCompare: Boolean,
-    onCompare: () -> Unit,
     onBack: () -> Unit
 ) {
     var showUi by remember { mutableStateOf(true) }
@@ -135,10 +130,8 @@ internal fun ImmersiveScreen(
                             offset.value * effZoom + pan
                         scope.launch {
                             scale.snapTo(newScale)
-                            offset.snapTo(
-                                if (newScale == 1f) Offset.Zero
-                                else clampOffset(anchored, newScale)
-                            )
+                            // 钳制随缩放连续收紧，缩回 1x 时自然归零不跳变
+                            offset.snapTo(clampOffset(anchored, newScale))
                         }
                     }
                 }
@@ -225,7 +218,7 @@ internal fun ImmersiveScreen(
             }
         }
 
-        // 底部信息：状态说明 + 尺寸 + 分界线对比入口（有结果时）
+        // 底部信息：状态说明 + 尺寸（不显示分割线提示文案）
         AnimatedVisibility(
             visible = showUi,
             enter = fadeIn() + slideInVertically { it },
@@ -246,22 +239,6 @@ internal fun ImmersiveScreen(
                     "${bitmap.width}×${bitmap.height} · 双指缩放 · 双击放大/还原 · 单击隐藏界面",
                     color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp
                 )
-                if (canCompare) {
-                    Spacer(Modifier.height(12.dp))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(alpha = 0.18f))
-                            .clickable { onCompare() }
-                            .padding(horizontal = 22.dp, vertical = 11.dp)
-                    ) {
-                        Text(
-                            "分界线对比调色前后",
-                            color = Color.White, fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
             }
         }
     }

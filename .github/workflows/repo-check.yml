@@ -56,6 +56,11 @@ jobs:
           set -e
           fail=0
           while IFS= read -r -d '' f; do
+            # 例外：自编 native 库 liblanchong_jni.so 随仓库分发（约 8 MB），
+            # 保证克隆后可直接构建可运行的 APK；其余大文件仍禁止入库。
+            case "$f" in
+              apps/android/app/src/main/jniLibs/arm64-v8a/liblanchong_jni.so) continue ;;
+            esac
             size=$(stat -c%s "$f")
             if [ "$size" -gt 5242880 ]; then
               echo "❌ 超过 5 MB: $f ($((size / 1024 / 1024)) MB)"

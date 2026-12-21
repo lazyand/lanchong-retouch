@@ -88,6 +88,8 @@ import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.hazeChild
 import com.lanchong.app.data.ImageStore
 import com.lanchong.app.data.ModelStore
+import com.lanchong.app.data.ResultCache
+import com.lanchong.app.data.ResultCachePolicy
 import com.lanchong.app.data.SettingsStore
 import com.lanchong.app.engine.Modes
 import com.lanchong.app.engine.RetouchCancelled
@@ -117,6 +119,25 @@ private enum class Screen { Home, Analyzing, Result, Detail, Saved, Models, Sett
 
 // 外层图层：Main 内各页与沉浸/详情之间统一 Push/Pop 滑动+视差+淡入
 private enum class Layer { Main, Immersive, Detail }
+
+/** 调色完成快照：用户不在任务页时暂存，不覆盖正在浏览的缓存结果。 */
+private data class CompletedResult(
+    val bitmap: Bitmap,
+    val sourceBitmap: Bitmap?,
+    val originalBitmap: Bitmap?,
+    val headLatent: FloatArray?,
+    val previewLutSize: Int,
+    val exportAsPng: Boolean,
+    val exportCapped: Boolean,
+    val cropApplied: Boolean,
+    val cropAreaRatio: Float?,
+    val cropNote: String?,
+    val analysisEn: String,
+    val analysisZh: String,
+    val translateFailed: Boolean,
+    val translateError: String,
+    val timingsText: String
+)
 
 @Composable
 fun LanChongApp() {
@@ -205,6 +226,11 @@ fun LanChongApp() {
     }
     var cancelling by remember { mutableStateOf(false) }
     val cancelFlag = remember { AtomicBoolean(false) }
+    // 调色任务与当前浏览界面解耦：进行中可回主页
+    // 浏览缓存，但不可发起新任务；完成时不在任务页则暂存待查看。
+    var retouchRunning by remember { mutableStateOf(false) }
+    var taskPreview by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingResult by remember { mutableStateOf<CompletedResult?>(null) }
     var savedUri by remember { mutableStateOf<Uri?>(null) }
     var saving by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
@@ -233,11 +259,11 @@ fun LanChongApp() {
     LaunchedEffect(toast) {
         if (toast != null) { delay(3000); toast = null }
     }
-    LaunchedEffect(screen) {
-        if (screen == Screen.Analyzing) {
+    LaunchedEffect(retouchRunning) {
+        if (retouchRunning) {
             // delay 只作刷新节拍；显示值始终是时间戳差，
             // 后台冻结恢复后第一拍即显示真实耗时（旧版 delay 计数冻结时也停）。
-            while (screen == Screen.Analyzing) {
+            while (retouchRunning) {
                 elapsedSec = ((SystemClock.elapsedRealtime() - analyzeStartElapsed) / 1000)
                     .toInt().coerceAtLeast(0)
                 delay(500)
@@ -253,7 +279,29 @@ fun LanChongApp() {
         com.lanchong.app.service.DiagLog.log(context, "通知权限请求结果 granted=$granted")
         notifPermAnswered++
     }
+    fun applyCompletedResult(done: CompletedResult) {
+        resultBitmap = done.bitmap
+        sourceBitmap = done.sourceBitmap
+        originalBitmap = done.originalBitmap
+        resultHeadLatent = done.headLatent
+        resultPreviewLutSize = done.previewLutSize
+        resultExportAsPng = done.exportAsPng
+        resultExportCapped = done.exportCapped
+        cropApplied = done.cropApplied
+        cropAreaRatio = done.cropAreaRatio
+        cropNote = done.cropNote
+        analysisEn = done.analysisEn
+        analysisZh = done.analysisZh
+        translateFailed = done.translateFailed
+        translateError = done.translateError
+        timingsText = done.timingsText
+    }
+
     fun startRetouch(uri: Uri, forceNoCrop: Boolean = false) {
+        if (!ViewFlowPolicy.canStartRetouch(retouchRunning)) {
+            toast = "调色任务进行中，可回主页浏览缓存，取消当前任务后才能发起新任务"
+            return
+        }
         // v2.2: 无通知权限时 HyperOS 隐藏 FGS 通知并冻结进程, 开始前先申请
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             androidx.core.content.ContextCompat.checkSelfPermission(
@@ -267,7 +315,7 @@ fun LanChongApp() {
         pendingStart = uri to forceNoCrop
         notifPermAnswered++
     }
-    fun startRetouchInternal(uri: Uri, forceNoCrop: Boolean = false) {
+    fun startRetouchRun(uri: Uri, forceNoCrop: Boolean = false, cacheKey: String? = null) {
         // 指令先拼好并做预算检查（审计 P1-7）：超长在占互斥门/启
         // 前台服务/视觉推理之前就拦下，中文提示不白等。
         val prompt = when (mode) {
@@ -289,7 +337,14 @@ fun LanChongApp() {
             toast = "指令太长（估算超过模型上下文预算），请缩短自定义指令后重试"
             return
         }
+        if (!ViewFlowPolicy.canStartRetouch(retouchRunning)) {
+            toast = "调色任务进行中，可回主页浏览缓存，取消当前任务后才能发起新任务"
+            return
+        }
         if (!tryBeginJob("调色")) return
+        retouchRunning = true
+        taskPreview = preview
+        pendingResult = null
         applyTaskEvent(TaskStateMachine.Event.Start)
         val cropEnabled = smartCrop && !forceNoCrop
         cancelFlag.set(false)
@@ -345,7 +400,8 @@ fun LanChongApp() {
                 var zhFailed = false
                 var zhError = ""
                 var translateSec = 0.0
-                if (SettingsStore.translate(context) && result.analysisEn.isNotBlank()) {
+                if (com.lanchong.app.data.TranslatePolicy.shouldTranslate(
+                        SettingsStore.translate(context), result.analysisEn)) {
                     val t0 = System.nanoTime()
                     try {
                         zh = AnalysisTranslator.translate(
@@ -365,35 +421,72 @@ fun LanChongApp() {
                     translateSec = (System.nanoTime() - t0) / 1e9
                 }
                 withContext(Dispatchers.Main) {
-                    resultBitmap = result.bitmap
-                    sourceBitmap = result.sourceBitmap
-                    originalBitmap = result.originalBitmap
-                    resultHeadLatent = result.headLatent
-                    resultPreviewLutSize = result.previewLutSize
-                    resultExportAsPng = result.exportAsPng
-                    resultExportCapped = result.exportCapped
-                    cropApplied = result.cropBox != null && result.cropNote == null
-                    cropAreaRatio = result.cropAreaRatio
-                    cropNote = result.cropNote
-                    // preview 保留：回首页仍显示已选照片，可换模式再调
-                    analysisEn = result.analysisEn
-                    analysisZh = zh
-                    translateFailed = zhFailed
-                    translateError = zhError
                     val timings = result.stageSeconds.toMutableMap()
                     if (translateSec > 0) timings["翻译"] = translateSec
-                    timingsText = timings.entries.joinToString(" · ") { (k, v) ->
-                        "$k ${"%.1f".format(v)}s"
+                    val completed = CompletedResult(
+                        bitmap = result.bitmap,
+                        sourceBitmap = result.sourceBitmap,
+                        originalBitmap = result.originalBitmap,
+                        headLatent = result.headLatent,
+                        previewLutSize = result.previewLutSize,
+                        exportAsPng = result.exportAsPng,
+                        exportCapped = result.exportCapped,
+                        cropApplied = result.cropBox != null && result.cropNote == null,
+                        cropAreaRatio = result.cropAreaRatio,
+                        cropNote = result.cropNote,
+                        analysisEn = result.analysisEn,
+                        analysisZh = zh,
+                        translateFailed = zhFailed,
+                        translateError = zhError,
+                        timingsText = timings.entries.joinToString(" · ") { (k, v) ->
+                            "$k ${"%.1f".format(v)}s"
+                        }
+                    )
+                    when (ViewFlowPolicy.taskEndDestination(screen == Screen.Analyzing)) {
+                        ViewFlowPolicy.TaskEndDestination.ApplyNow -> {
+                            applyCompletedResult(completed)
+                            // 调色完成先进分界线对比前后，单击图片再沉浸看图
+                            immersiveKind = null
+                            screen = Screen.Detail
+                        }
+                        ViewFlowPolicy.TaskEndDestination.HoldPending -> {
+                            // 正在主页/浏览缓存：不抢屏、不覆盖当前结果，
+                            // 暂存并提示，首页横幅点开查看。
+                            pendingResult = completed
+                            toast = "调色完成，点首页提示查看结果"
+                        }
                     }
-                    screen = Screen.Result
                     finishedOk = true
+                    // 成功写缓存（规格第 15 节）；写失败静默降级不挡结果
+                    if (cacheKey != null && !zhFailed) {
+                        scope.launch(Dispatchers.IO) {
+                            ResultCache.store(
+                                context, cacheKey,
+                                ResultCache.Cached(
+                                    bitmap = result.bitmap,
+                                    sourceBitmap = result.sourceBitmap,
+                                    originalBitmap = result.originalBitmap,
+                                    analysisEn = result.analysisEn,
+                                    analysisZh = zh,
+                                    cropApplied = result.cropBox != null &&
+                                        result.cropNote == null,
+                                    cropAreaRatio = result.cropAreaRatio,
+                                    cropNote = result.cropNote,
+                                    headLatent = result.headLatent,
+                                    previewLutSize = result.previewLutSize,
+                                    exportAsPng = result.exportAsPng,
+                                    exportCapped = result.exportCapped
+                                )
+                            )
+                        }
+                    }
                 }
             } catch (e: RetouchCancelled) {
                 withContext(Dispatchers.Main) {
                     applyTaskEvent(TaskStateMachine.Event.CancelConfirmed)
                     cancelling = false
-                    screen = Screen.Home
-                    toast = "已取消"
+                    if (screen == Screen.Analyzing) screen = Screen.Home
+                    toast = "已取消调色任务，现在可以发起新任务"
                 }
             } catch (e: OutOfMemoryError) {
                 // OOM 不闪退：中文文案+出口（规格「错误状态」）
@@ -405,7 +498,12 @@ fun LanChongApp() {
                     )
                     errorMsg = ErrorPolicy.displayText(p)
                     errorAction = p.action
-                    screen = Screen.Failed
+                    // 失败回已选图（首页保留选图）带提示，可改配置重试
+                    if (screen == Screen.Analyzing) {
+                        immersiveKind = null
+                        screen = Screen.Home
+                    }
+                    toast = errorMsg
                 }
             } catch (e: Exception) {
                 // 普通异常一律走 ErrorPolicy（审计 P1-5）：流水线已带
@@ -420,7 +518,12 @@ fun LanChongApp() {
                         )
                     errorMsg = ErrorPolicy.displayText(p)
                     errorAction = p.action
-                    screen = Screen.Failed
+                    // 失败回已选图（首页保留选图）带提示，可改配置重试
+                    if (screen == Screen.Analyzing) {
+                        immersiveKind = null
+                        screen = Screen.Home
+                    }
+                    toast = errorMsg
                 }
             } catch (e: Throwable) {
                 // UnsatisfiedLinkError 等 Error 也不闪退
@@ -432,7 +535,12 @@ fun LanChongApp() {
                     )
                     errorMsg = ErrorPolicy.displayText(p)
                     errorAction = p.action
-                    screen = Screen.Failed
+                    // 失败回已选图（首页保留选图）带提示，可改配置重试
+                    if (screen == Screen.Analyzing) {
+                        immersiveKind = null
+                        screen = Screen.Home
+                    }
+                    toast = errorMsg
                 }
             } finally {
                 // Activity 重建会取消 rememberCoroutineScope：finally 里
@@ -450,8 +558,104 @@ fun LanChongApp() {
                         if (finishedOk) "调色完成，点开查看结果" else null,
                         fgsToken
                     )
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        retouchRunning = false
+                        cancelling = false
+                    }
                     endJob("调色")
                 }
+            }
+        }
+    }
+
+    fun applyCached(hit: ResultCache.Cached) {
+        resultBitmap = hit.bitmap
+        sourceBitmap = hit.sourceBitmap
+        originalBitmap = hit.originalBitmap ?: hit.sourceBitmap
+        resultHeadLatent = hit.headLatent
+        resultPreviewLutSize = hit.previewLutSize
+        resultExportAsPng = hit.exportAsPng
+        resultExportCapped = hit.exportCapped
+        cropApplied = hit.cropApplied
+        cropAreaRatio = hit.cropAreaRatio
+        cropNote = hit.cropNote
+        analysisEn = hit.analysisEn
+        analysisZh = hit.analysisZh
+        translateFailed = false
+        translateError = ""
+        timingsText = "缓存命中，未重跑模型"
+        immersiveKind = null
+        // 缓存预览落点是调色结果界面；分割线对比是结果页内点图子视图
+        screen = if (ViewFlowPolicy.cacheOpensResultScreen()) {
+            Screen.Result
+        } else {
+            Screen.Detail
+        }
+        toast = "已载入上次调色结果（缓存）"
+    }
+
+    /** 首页缓存预览状态与刷新。 */
+    var cachedPreviews by remember {
+        mutableStateOf<List<ResultCache.Preview>>(emptyList())
+    }
+    var cachePreviewVersion by remember { mutableIntStateOf(0) }
+    LaunchedEffect(screen, cachePreviewVersion) {
+        if (screen == Screen.Home) {
+            cachedPreviews = withContext(Dispatchers.IO) {
+                ResultCache.listPreviews(context)
+            }
+        }
+    }
+
+    /**
+     * 调色入口先查结果缓存（规格第 15 节）：同图同配置命中直接载入
+     * 结果页不重跑；未命中走正常流水线，成功后写缓存。
+     */
+    fun startRetouchInternal(uri: Uri, forceNoCrop: Boolean = false) {
+        if (!ViewFlowPolicy.canStartRetouch(retouchRunning)) {
+            toast = "调色任务进行中，可回主页浏览缓存，取消当前任务后才能发起新任务"
+            return
+        }
+        val promptForKey = when (mode) {
+            Modes.Mode.Style -> {
+                val instruction = if (styleCustom.isNotBlank()) {
+                    Modes.convertStyleInput(styleCustom)
+                } else {
+                    val en = Modes.STYLE_TAGS
+                        .firstOrNull { it.first == styleTagZh }?.second
+                        ?: "Dreamy Pink"
+                    Modes.styleInstructionForTag(en)
+                }
+                Modes.stylePrompt(instruction)
+            }
+            Modes.Mode.Param -> Modes.paramPrompt(paramValues)
+            else -> SettingsStore.prompt(context)
+        }
+        scope.launch {
+            if (SettingsStore.cacheMaxEntries(context) == 0) {
+                startRetouchRun(uri, forceNoCrop, null); return@launch
+            }
+            val key = withContext(Dispatchers.IO) {
+                val (size, modified) = ResultCache.sourceIdentity(context, uri)
+                ResultCachePolicy.cacheKey(
+                    ResultCachePolicy.KeyInputs(
+                        sourceUri = uri.toString(),
+                        sourceSize = size,
+                        sourceModified = modified,
+                        prompt = promptForKey,
+                        maskValues = if (mode == Modes.Mode.Param) paramValues else emptyMap(),
+                        smartCrop = smartCrop && !forceNoCrop,
+                        previewLutSize = SettingsStore.lutPreviewSize(context),
+                        translate = SettingsStore.translate(context),
+                        weightFingerprint = ResultCache.weightFingerprint(context)
+                    )
+                )
+            }
+            val hit = withContext(Dispatchers.IO) { ResultCache.load(context, key) }
+            if (hit != null) {
+                applyCached(hit)
+            } else {
+                startRetouchRun(uri, forceNoCrop, key)
             }
         }
     }
@@ -486,7 +690,7 @@ fun LanChongApp() {
         applyTaskEvent(TaskStateMachine.Event.Start)
         translating = true
         cancelFlag.set(false)
-        val fgsToken = ProcessingService.start(context, "正在翻译成中文…")
+        val fgsToken = ProcessingService.start(context, com.lanchong.app.data.TranslatePolicy.STAGE_TEXT)
         if (fgsToken == null) {
             toast = "后台保活启动失败，切后台可能被暂停，请尽量留在前台等待"
         }
@@ -567,6 +771,10 @@ fun LanChongApp() {
         pickPhoto.launch(arrayOf("image/*"))
     }
     fun startFromHome() {
+        if (!ViewFlowPolicy.canStartRetouch(retouchRunning)) {
+            toast = "调色任务进行中，可浏览缓存，取消当前任务后才能发起新任务"
+            return
+        }
         val uri = pickedUri
         if (uri == null) {
             // 未选图点开始：先选图（选完回首页，再点开始）
@@ -592,6 +800,66 @@ fun LanChongApp() {
         startRetouch(uri)
     }
     /** 结果/失败/已保存页「重新选图」：回首页并打开相册，选完点开始调色。 */
+
+    fun saveResult() {
+        if (resultBitmap != null && !saving && tryBeginJob("导出")) {
+            saving = true
+            scope.launch {
+              try {
+                // 保存按导出档重新烘焙 LUT 套图（失败回退预览图并提示）
+                var exportBmp: Bitmap? = null
+                var rebaked = false
+                var exportFailed = false
+                try {
+                    val (bmp, isNew) = renderExportBitmap()
+                    exportBmp = bmp; rebaked = isNew
+                } catch (e: OutOfMemoryError) {
+                    saving = false
+                    toast = ErrorPolicy.present(
+                        ErrorPolicy.ErrorKind.OutOfMemory
+                    ).message
+                    return@launch
+                } catch (e: Exception) {
+                    exportBmp = resultBitmap; exportFailed = true
+                }
+                val out = exportBmp?.let { bmp ->
+                    withContext(Dispatchers.IO) {
+                        ImageStore.saveBitmap(context, bmp, jpegQuality, resultExportAsPng)
+                    }
+                }
+                if (rebaked) exportBmp?.recycle()
+                saving = false
+                if (out != null) {
+                    savedUri = out.uri
+                    screen = Screen.Saved
+                    if (out.fellBack) {
+                        toast = "自定义保存目录不可用，已保存到相册 Pictures/懒虫调色"
+                    } else if (exportFailed) {
+                        toast = "导出档渲染失败，已按预览精度保存"
+                    } else if (resultExportCapped) {
+                        toast = "原图长边超过 16384，已等比缩小到长边 16384 保存"
+                    } else if (resultExportAsPng) {
+                        toast = "已按 PNG 保存（保留透明通道）"
+                    } else if (false) {
+                        toast = ""
+                    } else if (out.usedCustomDir) {
+                        toast = "已保存到自定义目录"
+                    }
+                } else {
+                    toast = "保存失败，请重试"
+                }
+              } catch (e: OutOfMemoryError) {
+                saving = false
+                toast = ErrorPolicy.present(
+                    ErrorPolicy.ErrorKind.OutOfMemory
+                ).message
+              } finally {
+                endJob("导出")
+              }
+            }
+        }
+    }
+
     fun repickToHome() {
         screen = Screen.Home
         launchPicker()
@@ -702,6 +970,10 @@ fun LanChongApp() {
     }
 
     BackHandler(enabled = immersiveKind != null) { immersiveKind = null }
+    // 调色进行中返回主页浏览（任务后台继续，不取消）
+    BackHandler(enabled = immersiveKind == null && screen == Screen.Analyzing) {
+        screen = Screen.Home
+    }
     BackHandler(enabled = immersiveKind == null && screen != Screen.Home && screen != Screen.Analyzing) {
         screen = when (screen) {
             Screen.Detail -> Screen.Result
@@ -735,26 +1007,17 @@ fun LanChongApp() {
             screen == Screen.Detail && resultBitmap != null -> Layer.Detail
             else -> Layer.Main
         }
-        AnimatedContent(
-            targetState = layer,
-            transitionSpec = {
-                // Push/Pop 滑动+视差+淡入，与 Main 内各页一致
-                val order = listOf(Layer.Main, Layer.Immersive, Layer.Detail)
-                val forward = order.indexOf(targetState) >= order.indexOf(initialState)
-                if (forward) {
-                    (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeIn()) togetherWith
-                        (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeOut())
-                } else {
-                    (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeIn()) togetherWith
-                        (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeOut())
-                }
-            },
-            label = "layerTransition"
+        PageHost(
+            target = layer,
+            order = { listOf(Layer.Main, Layer.Immersive, Layer.Detail).indexOf(it) },
+            background = bgColor,
+            fillHeight = true
         ) { currentLayer ->
+        Box(Modifier.fillMaxSize().background(bgColor)) {
         when (currentLayer) {
         Layer.Immersive -> {
-            val showResult = immersiveKind == 1 ||
-                (screen == Screen.Result && resultBitmap != null)
+            // 三态：kind=0 未调色只看原图，kind=1 已调色才有对比
+            val showResult = ViewFlowPolicy.showResult(immersiveKind)
             val bmp = if (showResult) resultBitmap else preview
             if (bmp != null) {
                 ImmersiveScreen(
@@ -769,8 +1032,6 @@ fun LanChongApp() {
                         screen == Screen.Analyzing -> "正在调色中，返回后可继续等待或取消"
                         else -> "选图预览，确认无误后开始调色"
                     },
-                    canCompare = resultBitmap != null,
-                    onCompare = { immersiveKind = null; screen = Screen.Detail },
                     onBack = { immersiveKind = null }
                 )
             } else {
@@ -785,6 +1046,10 @@ fun LanChongApp() {
                 sourceLabel = "调色前",
                 sharing = sharing,
                 onBack = { screen = Screen.Result },
+                onImageClick = { immersiveKind = 1 },
+                onSave = { saveResult() },
+                saving = saving,
+                onRegrade = { screen = Screen.Home },
                 onShare = {
                     if (resultBitmap != null && !sharing && tryBeginJob("导出")) {
                         sharing = true
@@ -844,28 +1109,19 @@ fun LanChongApp() {
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .verticalScroll(mainScrollState)
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .padding(vertical = 16.dp)
                 // 横屏限宽居中，避免卡片被拉满全宽
                 .widthIn(max = 720.dp)
                 .align(Alignment.TopCenter)
         ) {
-            AnimatedContent(
-                targetState = screen,
-                transitionSpec = {
-                    val order = listOf(Screen.Home, Screen.Analyzing, Screen.Result,
-                        Screen.Saved, Screen.Failed, Screen.Models, Screen.Settings)
-                    val forward = order.indexOf(targetState) >= order.indexOf(initialState)
-                    if (forward) {
-                        (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeOut())
-                    } else {
-                        (slideInHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { -it / 6 } + fadeIn()) togetherWith
-                            (slideOutHorizontally(animationSpec = spring(dampingRatio = 0.9f, stiffness = 320f)) { it / 3 } + fadeOut())
-                    }
-                },
-                label = "screenTransition"
+            PageHost(
+                target = screen,
+                order = { listOf(Screen.Home, Screen.Analyzing, Screen.Result,
+                    Screen.Saved, Screen.Failed, Screen.Settings, Screen.Models, Screen.Detail).indexOf(it) },
+                background = palette.bg
             ) { currentScreen ->
-            Column {
+            Column(Modifier.fillMaxWidth().background(palette.bg)
+                .padding(horizontal = if (currentScreen == Screen.Settings) 15.dp else 20.dp)) {
             when (currentScreen) {
                 Screen.Home -> HomeScreen(
                     missing = missing,
@@ -896,19 +1152,52 @@ fun LanChongApp() {
                     mixerExpanded = mixerExpanded,
                     onToggleMixer = { mixerExpanded = !mixerExpanded },
                     onParamReset = { paramValues = emptyMap() },
+                    cachedPreviews = cachedPreviews,
+                    onOpenCached = { key ->
+                        scope.launch {
+                            val hit = withContext(Dispatchers.IO) {
+                                ResultCache.load(context, key)
+                            }
+                            if (hit != null) applyCached(hit)
+                            else {
+                                toast = "缓存已失效，已刷新列表"
+                                cachePreviewVersion++
+                            }
+                        }
+                    },
+                    onDeleteCached = { key ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) { ResultCache.delete(context, key) }
+                            cachePreviewVersion++
+                        }
+                    },
                     onPickPhoto = { launchPicker() },
                     onPhotoClick = { immersiveKind = 0 },
                     onStart = { startFromHome() },
+                    retouchRunning = retouchRunning,
+                    stageText = stageText,
+                    elapsedSec = elapsedSec,
+                    hasPendingResult = pendingResult != null,
+                    onOpenTask = { screen = Screen.Analyzing },
+                    onOpenPendingResult = {
+                        pendingResult?.let { done ->
+                            pendingResult = null
+                            applyCompletedResult(done)
+                            immersiveKind = null
+                            screen = Screen.Detail
+                        }
+                    },
                     onSettings = { screen = Screen.Settings }
                 )
                 Screen.Analyzing -> AnalyzingScreen(
-                    preview = preview,
+                    preview = taskPreview ?: preview,
                     previewFailed = previewFailed,
                     stageText = if (cancelling) "正在取消…" else stageText,
                     elapsedSec = elapsedSec,
                     streamText = streamText,
                     translateEnabled = translateEnabled,
                     cancelling = cancelling,
+                    onBackHome = { screen = Screen.Home },
                     onImageClick = { immersiveKind = 0 },
                     onCancel = {
                         // 只有 Running 可取消；重复点取消非法迁移直接忽略
@@ -938,7 +1227,7 @@ fun LanChongApp() {
                     onRerunNoCrop = {
                         pickedUri?.let { startRetouch(it, forceNoCrop = true) }
                     },
-                    onImageClick = { immersiveKind = 1 },
+                    onImageClick = { screen = Screen.Detail },
                     onCopy = {
                         val text = if (translateEnabled) analysisZh else analysisEn
                         if (text.isNotBlank()) {
@@ -949,58 +1238,7 @@ fun LanChongApp() {
                         }
                     },
                     saving = saving,
-                    onSave = {
-                        if (resultBitmap != null && !saving && tryBeginJob("导出")) {
-                            saving = true
-                            scope.launch {
-                              try {
-                                // 保存按导出档重新烘焙 LUT 套图（失败回退预览图并提示）
-                                var exportBmp: Bitmap? = null
-                                var rebaked = false
-                                var exportFailed = false
-                                try {
-                                    val (bmp, isNew) = renderExportBitmap()
-                                    exportBmp = bmp; rebaked = isNew
-                                } catch (e: OutOfMemoryError) {
-                                    saving = false
-                                    toast = ErrorPolicy.present(
-                                        ErrorPolicy.ErrorKind.OutOfMemory
-                                    ).message
-                                    return@launch
-                                } catch (e: Exception) {
-                                    exportBmp = resultBitmap; exportFailed = true
-                                }
-                                val out = exportBmp?.let { bmp ->
-                                    withContext(Dispatchers.IO) {
-                                        ImageStore.saveBitmap(context, bmp, jpegQuality, resultExportAsPng)
-                                    }
-                                }
-                                if (rebaked) exportBmp?.recycle()
-                                saving = false
-                                if (out != null) {
-                                    savedUri = out
-                                    screen = Screen.Saved
-                                    if (exportFailed) {
-                                        toast = "导出档渲染失败，已按预览精度保存"
-                                    } else if (resultExportCapped) {
-                                        toast = "原图长边超过 16384，已等比缩小到长边 16384 保存"
-                                    } else if (resultExportAsPng) {
-                                        toast = "已按 PNG 保存（保留透明通道）"
-                                    }
-                                } else {
-                                    toast = "保存失败，请重试"
-                                }
-                              } catch (e: OutOfMemoryError) {
-                                saving = false
-                                toast = ErrorPolicy.present(
-                                    ErrorPolicy.ErrorKind.OutOfMemory
-                                ).message
-                              } finally {
-                                endJob("导出")
-                              }
-                            }
-                        }
-                    },
+                    onSave = { saveResult() },
                     onRepick = { repickToHome() },
                     onHome = { screen = Screen.Home }
                 )
@@ -1206,6 +1444,7 @@ fun LanChongApp() {
         }
         }
         }
+        }
 
         toast?.let { msg ->
             Box(
@@ -1231,16 +1470,21 @@ internal fun CardBox(
     modifier: Modifier = Modifier,
     bg: Color? = null,
     borderColor: Color = Line,
+    contentPadding: androidx.compose.ui.unit.Dp = 18.dp,
     content: @Composable () -> Unit
 ) {
     val palette = LocalPalette.current
+    val transitioning = LocalPageTransitionRunning.current
     Box(
         modifier
             .fillMaxWidth()
-            .shadow(2.dp, RoundedCornerShape(28.dp), clip = false)
+            .then(
+                if (transitioning) Modifier
+                else Modifier.shadow(2.dp, RoundedCornerShape(28.dp), clip = false)
+            )
             .clip(RoundedCornerShape(28.dp))
             .background(bg ?: palette.card)
-            .padding(18.dp)
+            .padding(contentPadding)
     ) { content() }
 }
 
@@ -1298,7 +1542,8 @@ private fun PhotoCard(
         when {
             bitmap != null -> Box {
                 val hazeState = remember { HazeState() }
-                Box(Modifier.haze(state = hazeState)) {
+                val transitioning = LocalPageTransitionRunning.current
+                Box(if (transitioning) Modifier else Modifier.haze(state = hazeState)) {
                 androidx.compose.animation.Crossfade(
                     targetState = bitmap,
                     animationSpec = androidx.compose.animation.core.tween(350),
@@ -1314,10 +1559,13 @@ private fun PhotoCard(
                 }
                 Box(Modifier.align(Alignment.BottomStart).padding(10.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .hazeChild(state = hazeState) {
-                        backgroundColor = Color.White.copy(alpha = 0.35f)
-                        blurRadius = 16.dp
-                    }
+                    .then(
+                        if (transitioning) Modifier.background(Color.White.copy(alpha = 0.55f))
+                        else Modifier.hazeChild(state = hazeState) {
+                            backgroundColor = Color.White.copy(alpha = 0.35f)
+                            blurRadius = 16.dp
+                        }
+                    )
                     .padding(horizontal = 11.dp, vertical = 5.dp)) {
                     Text("${bitmap.width}×${bitmap.height}", color = Ink,
                         fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -1415,9 +1663,18 @@ private fun HomeScreen(
     mixerExpanded: Boolean,
     onToggleMixer: () -> Unit,
     onParamReset: () -> Unit,
+    cachedPreviews: List<ResultCache.Preview>,
+    onOpenCached: (String) -> Unit,
+    onDeleteCached: (String) -> Unit,
     onPickPhoto: () -> Unit,
     onPhotoClick: () -> Unit,
     onStart: () -> Unit,
+    retouchRunning: Boolean = false,
+    stageText: String = "",
+    elapsedSec: Int = 0,
+    hasPendingResult: Boolean = false,
+    onOpenTask: () -> Unit = {},
+    onOpenPendingResult: () -> Unit = {},
     onSettings: () -> Unit
 ) {
     TopBar("懒虫调色") {
@@ -1425,14 +1682,38 @@ private fun HomeScreen(
     }
     Text("AI 智能调色 · 纯离线，照片不出手机", color = Muted, fontSize = 14.sp)
     Spacer(Modifier.height(16.dp))
-
+    if (retouchRunning || hasPendingResult) {
+        CardBox(bg = ChipBg) {
+            Column(
+                Modifier.fillMaxWidth().clickable {
+                    if (hasPendingResult) onOpenPendingResult() else onOpenTask()
+                }
+            ) {
+                Text(
+                    if (hasPendingResult) "调色完成，点这里查看结果"
+                    else "调色进行中：$stageText",
+                    color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (hasPendingResult) "结果已暂存，不会覆盖你正在浏览的缓存。"
+                    else "已运行 ${elapsedSec} 秒，可浏览缓存；取消当前任务后才能发起新任务。点这里回任务页。",
+                    color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
     // 顶部选图区：点击选图，选完显示预览（等比完整不拉伸），点预览更换
     Text("选择照片", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(10.dp))
     Box(
         Modifier
             .fillMaxWidth()
-            .shadow(2.dp, RoundedCornerShape(28.dp), clip = false)
+            .then(
+                if (LocalPageTransitionRunning.current) Modifier
+                else Modifier.shadow(2.dp, RoundedCornerShape(28.dp), clip = false)
+            )
             .clip(RoundedCornerShape(28.dp))
             .background(CardColor)
             .clickable { onPickPhoto() }
@@ -1442,7 +1723,8 @@ private fun HomeScreen(
         when {
             preview != null -> Box(contentAlignment = Alignment.TopEnd) {
                 val hazeState = remember { HazeState() }
-                Box(Modifier.haze(state = hazeState)) {
+                val transitioning = LocalPageTransitionRunning.current
+                Box(if (transitioning) Modifier else Modifier.haze(state = hazeState)) {
                 Image(
                     bitmap = preview.asImageBitmap(),
                     contentDescription = "已选照片",
@@ -1459,10 +1741,13 @@ private fun HomeScreen(
                         .padding(8.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable { onPickPhoto() }
-                        .hazeChild(state = hazeState) {
-                            backgroundColor = Color.White.copy(alpha = 0.35f)
-                            blurRadius = 16.dp
-                        }
+                        .then(
+                            if (transitioning) Modifier.background(Color.White.copy(alpha = 0.55f))
+                            else Modifier.hazeChild(state = hazeState) {
+                                backgroundColor = Color.White.copy(alpha = 0.35f)
+                                blurRadius = 16.dp
+                            }
+                        )
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text("更换照片", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -1545,15 +1830,19 @@ private fun HomeScreen(
     // 底部主按钮：未选图点击先选图；权重不齐点击跳设置导入
     PrimaryButton(
         when {
+            retouchRunning -> "调色进行中…"
             retouchIncompatible -> "权重版本不兼容，去设置处理"
             !retouchReady -> "先导入权重包"
             else -> "开始调色"
         },
+        enabled = ViewFlowPolicy.canStartRetouch(retouchRunning),
         onClick = onStart
     )
     Spacer(Modifier.height(12.dp))
     Text(
         when {
+            retouchRunning ->
+                "当前调色任务后台继续，可选新图、浏览缓存；取消当前任务后才能发起新任务。"
             retouchIncompatible ->
                 "调色权重文件齐全但版本不兼容，请到设置删除调色包后重新下载或导入。"
             !retouchReady -> "调色权重不完整，导入后即可开始。单张约需几十秒（真机为准）。"
@@ -1563,6 +1852,47 @@ private fun HomeScreen(
         color = Muted, fontSize = 13.sp,
         modifier = Modifier.fillMaxWidth()
     )
+    // 已缓存预览在调色区下方，不占首页顶部
+    Spacer(Modifier.height(20.dp))
+    if (cachedPreviews.isNotEmpty()) {
+        Text("已缓存的调色结果", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(cachedPreviews.size) { i ->
+                val pv = cachedPreviews[i]
+                Column(Modifier.width(92.dp)) {
+                    Box {
+                        Image(
+                            bitmap = pv.thumb.asImageBitmap(),
+                            contentDescription = "已缓存调色结果",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.size(92.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onOpenCached(pv.key) }
+                        )
+                        Text(
+                            "✕", color = Color.White, fontSize = 12.sp,
+                            modifier = Modifier.align(Alignment.TopEnd)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .clickable { onDeleteCached(pv.key) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
+                            .format(java.util.Date(pv.cachedAtMs)),
+                        color = Muted, fontSize = 11.sp
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+
 }
 
 // ---------- 分析中 ----------
@@ -1576,10 +1906,11 @@ private fun AnalyzingScreen(
     streamText: String,
     translateEnabled: Boolean,
     cancelling: Boolean,
+    onBackHome: () -> Unit = {},
     onImageClick: () -> Unit,
     onCancel: () -> Unit
 ) {
-    TopBar("正在调色")
+    TopBar("正在调色", onBack = onBackHome)
     Spacer(Modifier.height(12.dp))
     PhotoCard(
         preview, previewFailed, "读取照片中…",
@@ -1625,7 +1956,9 @@ private fun AnalyzingScreen(
         }
     }
     Spacer(Modifier.height(24.dp))
-    SecondaryButton(if (cancelling) "取消中…" else "取消", enabled = !cancelling, onClick = onCancel)
+    SecondaryButton("返回主页（后台继续）", onClick = onBackHome)
+    Spacer(Modifier.height(12.dp))
+    SecondaryButton(if (cancelling) "取消中…" else "取消任务", enabled = !cancelling, onClick = onCancel)
 }
 
 // ---------- 结果页（只显示调色结果图；对比只在详情分界线模式） ----------
@@ -1662,7 +1995,7 @@ private fun ResultScreen(
     if (resultBitmap != null) {
         Spacer(Modifier.height(8.dp))
         Text(
-            "点击图片沉浸查看放大欣赏，沉浸页底部可分界线对比调色前后。",
+            "点击图片分界线对比调色前后，对比页单击图片沉浸看图。",
             color = Muted, fontSize = 13.sp
         )
     }
@@ -1728,14 +2061,14 @@ private fun ResultScreen(
             // 绝不展示半英半中乱译；关闭翻译才显示英文原文（用户主动选择）。
             when {
                 analysisEn.isBlank() && analysisZh.isBlank() -> Text(
-                    "本次无文字分析。点图片可分界线对比调色前后。",
+                    "本次无文字分析。点图片可分界线对比调色前后，单击图片沉浸看图。",
                     color = Ink, fontSize = 15.sp, lineHeight = 23.sp
                 )
                 !translateEnabled -> SelectionContainer {
                     Text(analysisEn, color = Ink, fontSize = 15.sp, lineHeight = 23.sp)
                 }
                 translating -> Text(
-                    "正在翻译成中文…", color = Muted, fontSize = 15.sp, lineHeight = 23.sp
+                    "翻译分析中…", color = Muted, fontSize = 15.sp, lineHeight = 23.sp
                 )
                 translateFailed || analysisZh.isBlank() -> Column {
                     Text(
