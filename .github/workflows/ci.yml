@@ -1,0 +1,93 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, "fix/**", "feat/**", "ci/**"]
+    paths:
+      - "apps/android/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/android/**"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 单元测试 + assembleDebug
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 设置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            apps/android/*.gradle.kts
+            apps/android/app/*.gradle.kts
+            apps/android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: 安装 SDK 35 与 Build-Tools 35
+        # ubuntu-latest 已预装 Android SDK；setup-android@v3 首次实跑失败，
+        # 改用预装 sdkmanager 并接受许可。
+        run: |
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      # native 说明：工程无 externalNativeBuild，CI 不编译 native；
+      # jniLibs 中仅 libMNN.so 入库，libc++_shared.so 与
+      # liblanchong_jni.so 不在仓库，CI 产出的 APK 只作编译证据、
+      # 不可直接分发，正式包须本地补齐 .so 后构建。
+      - name: 单元测试
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --stacktrace
+
+      - name: 上传测试报告（无论成败）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: |
+            apps/android/app/build/reports/tests/
+            apps/android/app/build/test-results/
+          if-no-files-found: ignore
+
+      - name: assembleDebug
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: 校验 APK 内容（.so 清单明示）
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          echo "APK: $APK"
+          unzip -l "$APK" | grep -E "lib/.*\.so" || echo "警告：APK 内无 .so"
+          for so in libMNN.so libc++_shared.so liblanchong_jni.so; do
+            if unzip -l "$APK" | grep -q "$so"; then
+              echo "有: $so"
+            else
+              echo "缺: $so（CI 包预期缺失，仅编译证据）"
+            fi
+          done
+
+      - name: 上传 APK（编译证据，不可运行）
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-evidence-apk-NOT-runnable
+          path: apps/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
