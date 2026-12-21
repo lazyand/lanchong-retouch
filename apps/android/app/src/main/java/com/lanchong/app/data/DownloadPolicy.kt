@@ -1,7 +1,5 @@
 package com.lanchong.app.data
 
-import java.security.MessageDigest
-
 /**
  * 下载器纯逻辑（规格清单「模型下载器」节）：断点决策、响应处置、SHA 校验。
  * 网络与文件 IO 在 ModelDownloader，这里只做可单测的判定。
@@ -57,10 +55,6 @@ object DownloadPolicy {
         else -> ResponseDecision.Fail
     }
 
-    /** 是否追加写（responseDecision 的便捷投影）。 */
-    fun shouldAppend(existingBytes: Long, httpCode: Int, contentRangeStart: Long?): Boolean =
-        responseDecision(existingBytes, httpCode, contentRangeStart) == ResponseDecision.Append
-
     /** 解析 "bytes 123-456/789" 的起点；格式不符/缺失返回 null。 */
     fun parseContentRangeStart(header: String?): Long? {
         if (header.isNullOrBlank()) return null
@@ -84,10 +78,7 @@ object DownloadPolicy {
         else -> null
     }
 
-    fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
-
+    /** 流式摘要转小写 hex（下载校验走流式 digest，不把整包读进内存）。 */
     fun digestToHex(digest: ByteArray): String =
         digest.joinToString("") { "%02x".format(it) }
 
