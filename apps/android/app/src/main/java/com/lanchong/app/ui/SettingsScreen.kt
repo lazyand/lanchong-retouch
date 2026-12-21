@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lanchong.app.BuildConfig
 import com.lanchong.app.data.DownloadState
 import com.lanchong.app.data.ModelDownloader
 import com.lanchong.app.data.ModelPack
@@ -67,6 +68,8 @@ internal fun SettingsScreen(
     appTheme: AppTheme,
     onThemeChange: (AppTheme) -> Unit,
     missing: List<Triple<String, String, Long>>,
+    retouchReady: Boolean,
+    retouchIncompatible: Boolean,
     modelFiles: List<File>,
     importing: Boolean,
     onImportZip: () -> Unit,
@@ -100,7 +103,8 @@ internal fun SettingsScreen(
     var page by remember { mutableStateOf(SettingsPage.Root) }
     BackHandler(enabled = page != SettingsPage.Root) { page = SettingsPage.Root }
 
-    val retouchReady = missing.isEmpty()
+    // retouchReady 由调用方走就绪唯一入口查清单传入（审计 P1-6），
+    // 不再拿 missing.isEmpty() 当就绪绕过清单。
     AnimatedContent(
         targetState = page,
         transitionSpec = {
@@ -150,13 +154,14 @@ internal fun SettingsScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     CardBox {
-                        SettingsEntryRow("关于懒虫调色", "版本 2.3.4 · Apache-2.0 开源") {
+                        SettingsEntryRow("关于懒虫调色", "版本 ${BuildConfig.VERSION_NAME} · Apache-2.0 开源") {
                             page = SettingsPage.About
                         }
                     }
                 }
                 SettingsPage.Models -> ModelsSettingsPage(
                     retouchReady = retouchReady,
+                    retouchIncompatible = retouchIncompatible,
                     missing = missing,
                     modelFiles = modelFiles,
                     frameliteReady = frameliteReady,
@@ -298,6 +303,7 @@ private fun EntryDivider() {
 @Composable
 private fun ModelsSettingsPage(
     retouchReady: Boolean,
+    retouchIncompatible: Boolean,
     missing: List<Triple<String, String, Long>>,
     modelFiles: List<File>,
     frameliteReady: Boolean,
@@ -329,7 +335,11 @@ private fun ModelsSettingsPage(
         pack = ModelPackages.RETOUCH,
         ready = retouchReady,
         readyText = "5 个权重文件齐全，共 ${ModelStore.formatSize(modelFiles.sumOf { it.length() })}，可离线调色。",
-        missingText = "缺少：${missing.joinToString("、") { it.first }}。下载或导入后即可离线调色。",
+        missingText = if (retouchIncompatible) {
+            "权重文件齐全但版本不兼容，请删除调色包后重新下载或导入。"
+        } else {
+            "缺少：${missing.joinToString("、") { it.first }}。下载或导入后即可离线调色。"
+        },
         importing = importing,
         onImport = onImportZip,
         importLabel = "手动导入权重包 zip",
@@ -674,7 +684,7 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
     }
     Spacer(Modifier.height(12.dp))
     Text(
-        "懒虫调色 v2.3.4 · Apache-2.0 开源 · 照片与调色全程本地处理，不出手机；" +
+        "懒虫调色 v${BuildConfig.VERSION_NAME} · Apache-2.0 开源 · 照片与调色全程本地处理，不出手机；" +
             "联网仅用于你在「模型管理」里主动下载权重包。权重存放在应用目录，卸载应用会一并删除。\n" +
             "模型许可：VeraRetouch 权重禁商用；FrameLite、OPUS-MT 以其各自开源许可为准。",
         color = Muted, fontSize = 12.sp, lineHeight = 18.sp
