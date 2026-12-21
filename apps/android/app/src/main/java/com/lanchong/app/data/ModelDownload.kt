@@ -284,14 +284,20 @@ object ModelDownloader {
         return when (pack.id) {
             ModelPackages.RETOUCH.id -> {
                 ModelStore.importWeightsZip(context, uri)
+                ModelStore.writeManifest(
+                    ModelStore.modelsDir(context), pack.id, "models-v1", "2.3.10")
                 ModelStore.isComplete(context)
             }
             ModelPackages.FRAMELITE.id -> {
                 ModelStore.importFrameliteZip(context, uri)
+                ModelStore.writeManifest(
+                    ModelStore.frameliteDir(context), pack.id, "models-v1", "2.3.10")
                 ModelStore.frameliteReady(context)
             }
             ModelPackages.TRANSLATE.id -> {
                 ModelStore.importOpusTranslateZip(context, uri)
+                ModelStore.writeManifest(
+                    ModelStore.translateDir(context), pack.id, "models-v1", "2.3.10")
                 ModelStore.opusTranslateReady(context)
             }
             else -> false

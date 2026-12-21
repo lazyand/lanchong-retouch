@@ -65,22 +65,23 @@ object ImageStore {
         val bitmap = resolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
         } ?: return null
-        val rotation = try {
+        // EXIF 8 种方向全处理（旋转+镜像，OrientationPolicy 规格缺口 6）
+        val transform = try {
             resolver.openInputStream(uri)?.use { input ->
-                when (ExifInterface(input).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } ?: 0f
+                OrientationPolicy.transform(
+                    ExifInterface(input).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                    )
+                )
+            } ?: OrientationPolicy.Transform(0f, false)
         } catch (e: Exception) {
-            0f
+            OrientationPolicy.Transform(0f, false)
         }
-        val oriented = if (rotation == 0f) bitmap else {
-            val matrix = Matrix().apply { postRotate(rotation) }
+        val oriented = if (transform.rotationDegrees == 0f && !transform.flipHorizontal) bitmap else {
+            val matrix = Matrix().apply {
+                if (transform.flipHorizontal) postScale(-1f, 1f)
+                postRotate(transform.rotationDegrees)
+            }
             val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
             if (rotated !== bitmap) bitmap.recycle()
             rotated
@@ -462,7 +463,9 @@ object ModelStore {
 
     /** OPUS-MT 翻译包是否已完整导入。 */
     fun opusTranslateReady(context: Context): Boolean =
-        com.lanchong.app.translate.OpusTranslator.isReady(translateDir(context))
+        com.lanchong.app.translate.OpusTranslator.isReady(translateDir(context)) &&
+            manifestStatus(translateDir(context), "translate") !=
+            WeightManifestPolicy.Status.Incompatible
 
     /**
      * 导入 OPUS-MT 翻译包 zip：只解压四件套文件到 translate/ 目录，
@@ -517,7 +520,9 @@ object ModelStore {
 
     /** 构图模型两件套是否齐全。 */
     fun frameliteReady(context: Context): Boolean =
-        frameliteLlmFile(context) != null && frameliteMmprojFile(context) != null
+        frameliteLlmFile(context) != null && frameliteMmprojFile(context) != null &&
+            manifestStatus(frameliteDir(context), "framelite") !=
+            WeightManifestPolicy.Status.Incompatible
 
     /** 设置页展示用：已导入构图模型总大小（字节），未导入为 0。 */
     fun frameliteBytes(context: Context): Long {
@@ -586,7 +591,25 @@ object ModelStore {
         }
     }
 
-    fun isComplete(context: Context): Boolean = missingFiles(context).isEmpty()
+    /** 权重清单状态（规格缺口 5）：无清单 Legacy 兼容，不兼容判未就绪。 */
+    fun manifestStatus(dir: File, pack: String): WeightManifestPolicy.Status {
+        val f = File(dir, WeightManifestPolicy.MANIFEST_NAME)
+        val text = if (f.isFile) runCatching { f.readText() }.getOrNull() else null
+        return WeightManifestPolicy.status(text, pack)
+    }
+
+    fun writeManifest(dir: File, pack: String, packVersion: String, appVersion: String) {
+        runCatching {
+            File(dir, WeightManifestPolicy.MANIFEST_NAME).writeText(
+                WeightManifestPolicy.build(pack, packVersion, appVersion)
+            )
+        }
+    }
+
+    fun isComplete(context: Context): Boolean =
+        missingFiles(context).isEmpty() &&
+            manifestStatus(modelsDir(context), "retouch") !=
+            WeightManifestPolicy.Status.Incompatible
 
     /**
      * 导入权重包 zip：只解压 .mnn/.gguf 条目（取文件名，忽略目录层级），

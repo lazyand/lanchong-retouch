@@ -176,6 +176,10 @@ object RetouchPipeline {
         } ?: throw nativeFailure(ErrorPolicy.Stage.Vision, NativeEngine.lastError())
         checkCancel()
 
+        // Prompt 预算拦截（规格缺口 2）：超上下文指令不进 native
+        if (!PromptBudget.withinBudget(prompt)) {
+            throw RetouchException("指令太长（估算超过模型上下文预算），请缩短自定义指令后重试。")
+        }
         onStage("正在分析光线与色彩…")
         val analysis = StringBuilder()
         var llmError: String? = null
@@ -223,7 +227,12 @@ object RetouchPipeline {
         return Result(
             resultBitmap, renderBitmap, originalBitmap,
             cleanAnalysis(analysis.toString()), timings,
-            cropBox = cropBox, cropAreaRatio = cropAreaRatio, cropNote = cropNote,
+            cropBox = cropBox, cropAreaRatio = cropAreaRatio,
+            cropNote = listOfNotNull(
+                cropNote,
+                if (ImageStore.hasTransparentPixels(renderBitmap))
+                    "透明区域按 RGB 分析，导出保留透明通道" else null
+            ).joinToString("；").ifBlank { null },
             headLatent = headLatent, previewLutSize = lutSize,
             exportAsPng = ImageStore.hasTransparentPixels(renderBitmap),
             exportCapped = exportCapped

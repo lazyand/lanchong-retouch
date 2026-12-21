@@ -225,6 +225,7 @@ object AnalysisTranslator {
         }
         val sentences = body.split(Regex("""(?<=[.!?])\s+(?=[A-Z])"""))
             .map { it.trim() }.filter { it.isNotBlank() }
+            .flatMap { SentenceSplitter.split(it) }
         if (sentences.isEmpty()) throw TranslateException("待译文本为空")
         val parts = ArrayList<String>()
         var firstError: String? = null
@@ -235,7 +236,10 @@ object AnalysisTranslator {
             repeat(2) {
                 if (zh == null) {
                     try {
-                        val raw = OpusTranslator.translateSentence(dir, sentence, isCancelled)
+                        val detailed =
+                            OpusTranslator.translateSentenceDetailed(dir, sentence, isCancelled)
+                        val raw = if (detailed.truncated && detailed.text.isNotBlank())
+                            detailed.text + "（译文可能截断）" else detailed.text
                         if (raw.isNotBlank()) zh = raw
                         else if (firstError == null) firstError = "译文为空"
                     } catch (e: TranslateCancelled) {

@@ -38,9 +38,19 @@ class ErrorPolicyTest {
             Stage.Head, null, "权重损坏"))
     }
 
-    @Test fun `模型阶段未知native报错应按权重损坏给删除重下出口`() =
-        assertEquals(ErrorKind.WeightsCorrupt, ErrorPolicy.classify(
+    @Test fun `模型阶段未知native报错应归ModelFailed不误导删包`() =
+        assertEquals(ErrorKind.ModelFailed, ErrorPolicy.classify(
             Stage.Render, null, "decoder exploded mysteriously"))
+
+    @Test fun `未完整输出调色token应归ModelFailed`() =
+        assertEquals(ErrorKind.ModelFailed, ErrorPolicy.classify(
+            Stage.Analysis, null, "模型未完整输出调色 token（light=true）"))
+
+    @Test fun `ModelFailed出口应是重试不是删包`() {
+        val p = ErrorPolicy.present(ErrorKind.ModelFailed)
+        assertEquals(ExitAction.Retry, p.action)
+        assertTrue(!p.message.contains("删除"))
+    }
 
     @Test fun `解码与预览阶段失败应分类为解码失败`() {
         assertEquals(ErrorKind.DecodeFailed, ErrorPolicy.classify(

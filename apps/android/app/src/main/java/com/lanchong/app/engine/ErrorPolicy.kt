@@ -16,7 +16,7 @@ object ErrorPolicy {
 
     enum class ErrorKind {
         OutOfMemory, WeightsMissing, WeightsCorrupt, DecodeFailed,
-        Cancelled, Network, Storage, Unknown
+        Cancelled, Network, Storage, ModelFailed, Unknown
     }
 
     enum class ExitAction {
@@ -71,9 +71,10 @@ object ErrorPolicy {
             STORAGE_HINTS.any { msg.contains(it) } ||
                 (stage == Stage.Save && cls.contains("ioexception")) ->
                 ErrorKind.Storage
-            // 模型阶段拿到 native 报错又不像缺失：按权重损坏处理，
-            // 出口是删除重下——比「未知错误请重试」更能自救。
-            stage in MODEL_STAGES && msg.isNotBlank() -> ErrorKind.WeightsCorrupt
+            // 模型阶段未知 native 报错：默认 ModelFailed（重试/换图），
+            // 不默认权重损坏——未完整输出 token 等与权重无关，
+            // 误导删包代价大（规格第 11 节缺口 3）。
+            stage in MODEL_STAGES && msg.isNotBlank() -> ErrorKind.ModelFailed
             else -> ErrorKind.Unknown
         }
     }
@@ -110,6 +111,10 @@ object ErrorPolicy {
             )
             ErrorKind.Storage -> Presentation(
                 "保存失败：存储空间不足或无写入权限，请清理空间后重试。",
+                ExitAction.Retry, cleanDetail
+            )
+            ErrorKind.ModelFailed -> Presentation(
+                "模型处理失败，请重试或换一张照片；若反复失败，再到设置页检查模型包。",
                 ExitAction.Retry, cleanDetail
             )
             ErrorKind.Unknown -> Presentation(

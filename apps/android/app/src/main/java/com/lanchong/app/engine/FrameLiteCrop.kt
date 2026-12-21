@@ -132,24 +132,5 @@ object FrameLiteCrop {
      * 坐标若像 0–1000 整数刻度（任一值 >1.5 且 <=1000）则按 /1000 归一化。
      * 无效返回 null。
      */
-    internal fun parseBox(text: String): FloatArray? {
-        val number = """-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"""
-        val arrayRegex = Regex("""\[\s*($number)\s*,\s*($number)\s*,\s*($number)\s*,\s*($number)\s*]""")
-        val cropIdx = text.indexOf("crop")
-        val match = (if (cropIdx >= 0) arrayRegex.find(text, cropIdx) else null)
-            ?: arrayRegex.find(text)
-            ?: return null
-        var values = (1..4).map { match.groupValues[it].toFloatOrNull() ?: return null }
-        if (values.any { it.isNaN() || it.isInfinite() }) return null
-        if (values.any { it > 1.5f }) {
-            if (values.any { it > 1000f }) return null
-            values = values.map { it / 1000f }
-        }
-        val x1 = values[0].coerceIn(0f, 1f)
-        val y1 = values[1].coerceIn(0f, 1f)
-        val x2 = values[2].coerceIn(0f, 1f)
-        val y2 = values[3].coerceIn(0f, 1f)
-        if (x2 - x1 < MIN_SIDE || y2 - y1 < MIN_SIDE) return null
-        return floatArrayOf(x1, y1, x2, y2)
-    }
+    internal fun parseBox(text: String): FloatArray? = CropBoxParser.parse(text)
 }

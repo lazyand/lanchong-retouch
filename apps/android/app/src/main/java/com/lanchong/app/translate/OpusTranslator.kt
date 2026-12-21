@@ -129,13 +129,20 @@ object OpusTranslator {
      * 翻译单句/短段英文为中文。阻塞执行，须在后台线程调用。
      * 失败抛异常由上层走「翻译失败+重试」，不返回半成品。
      */
+    data class SentenceResult(val text: String, val truncated: Boolean)
+
     fun translateSentence(dir: File, english: String, isCancelled: () -> Boolean): String =
+        translateSentenceDetailed(dir, english, isCancelled).text
+
+    fun translateSentenceDetailed(
+        dir: File, english: String, isCancelled: () -> Boolean
+    ): SentenceResult =
         // 与 load/release 同一把锁：不许边译边关 session（use-after-free）
         synchronized(this) { translateSentenceLocked(dir, english, isCancelled) }
 
     private fun translateSentenceLocked(
         dir: File, english: String, isCancelled: () -> Boolean
-    ): String {
+    ): SentenceResult {
         val e = load(dir)
         val pieces = e.tokenizer.encode(english)
         val ids = LongArray(pieces.size + 2)
@@ -167,6 +174,7 @@ object OpusTranslator {
             }
         }
         val outIds = ArrayList<Long>()
+        var sawEos = false
         // 所有 decoder Result 必须活到整句结束：encoder KV 是第 0 步
         // Result 里的 present 张量，后续每步都要复用。v1.4 在第 1 步后
         // close 上一步 Result 把 encoder KV 一并释放，第 2 步喂已释放的
@@ -220,7 +228,7 @@ object OpusTranslator {
                     }
                 }
                 past = newPast
-                if (bestId.toLong() == EOS_ID) break
+                if (bestId.toLong() == EOS_ID) { sawEos = true; break }
                 outIds.add(bestId.toLong())
                 current = bestId.toLong()
             }
@@ -238,7 +246,8 @@ object OpusTranslator {
             if (piece == "</s>" || piece == "<unk>" || piece == "<pad>") continue
             sb.append(piece)
         }
-        return sb.toString().replace('▁', ' ').trim()
+        // 256 步未出 EOS 即截断，标记上抛不静默（规格缺口 4）
+        return SentenceResult(sb.toString().replace('▁', ' ').trim(), truncated = !sawEos)
     }
 
     /**
