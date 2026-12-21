@@ -32,4 +32,17 @@ object ThemeGuard {
 
     /** 崩溃兜底范围：仅启动未确认期重置主题。 */
     fun shouldResetOnCrash(launchConfirmed: Boolean): Boolean = !launchConfirmed
+
+    /**
+     * 类型损坏的 prefs 读取兜底（审计 P1-8）：存值类型与读取类型不符时
+     * SharedPreferences.getString/getInt/getBoolean 抛 ClassCastException，
+     * 守卫还没跑就崩在 onCreate 最早期且每次启动必崩。接住回退默认值，
+     * 由调用方自愈改写；其他异常不吞（那是真 bug，要暴露）。
+     */
+    fun <T> safePref(fallback: T, read: () -> T): T =
+        try {
+            read()
+        } catch (e: ClassCastException) {
+            fallback
+        }
 }
