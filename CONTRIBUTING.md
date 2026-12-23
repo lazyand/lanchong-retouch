@@ -112,5 +112,5 @@ git push -u origin fix/short-description
 
 ## 许可
 
-提交代码即表示同意以 [Apache License 2.0](LICENSE) 授权你的贡献。
+提交代码即表示同意以 [GNU General Public License v3.0 + NO CLAUDE 排除条款](LICENSE) 授权你的贡献。
 若改动涉及第三方代码，请在 PR 中注明来源与许可。
