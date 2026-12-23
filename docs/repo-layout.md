@@ -20,9 +20,10 @@ lanchong-retouch/
 ├── artifacts/             # 构建产物与原始归档（本地，.gitignore）
 ├── .github/               # CI 工作流、Issue/PR 模板
 ├── README.md              # 项目入口
+├── README.en.md           # 英文项目入口
 ├── CONTRIBUTING.md        # 贡献指南
 ├── CHANGELOG.md           # 变更日志
-├── LICENSE                # Apache-2.0
+├── LICENSE                # GPL-3.0 + NO CLAUDE 排除条款
 ├── NOTICE                 # 第三方许可与归属声明
 ├── .gitignore             # 忽略规则（按类别分节）
 ├── .gitattributes         # 换行符、二进制、语言统计
@@ -139,6 +140,6 @@ apps/android/
 
 - **源文件**：保持原文件头部版权声明，不得删除第三方版权。
 - **新增源文件**：不强制加版权头；如需加，格式为
-  `Copyright 2026 懒虫调色项目作者`，并注明 Apache-2.0。
+  `Copyright 2026 懒虫调色项目作者`，并注明 GPL-3.0 + NO CLAUDE 排除条款。
 - **注释语言**：面向开发者的注释用中文；标识符、日志、模型提示词用英文。
 - **TODO**：格式 `TODO(姓名或日期): 说明`，便于检索。

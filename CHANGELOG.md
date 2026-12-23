@@ -31,6 +31,10 @@
 
 ### 变更
 
+- **仓库**：项目代码许可由 Apache-2.0 变更为 GNU General Public License
+  v3.0 + NO CLAUDE 排除条款（见 LICENSE）：衍生作品在分发时必须以相同条款
+  整体开源，不得闭源；第三方组件与模型权重许可不变。新增英文 README
+  （README.en.md），中文 README 同步至 v2.3.23。
 - **仓库**：模型转换脚本从 `apps/android/tools/` 提升到根目录 `tools/`，
   作为共享资产。
 - **仓库**：原始源码归档与构建产物移至 `artifacts/`（不入库）。
