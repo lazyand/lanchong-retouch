@@ -187,6 +187,28 @@ object SettingsIcons {
             path(fill = SolidColor(Color.Black)) { moveTo(18.90f, 12.00f); lineTo(18.86f, 12.42f); lineTo(18.76f, 12.82f); lineTo(18.58f, 13.20f); lineTo(18.34f, 13.54f); lineTo(18.04f, 13.84f); lineTo(17.70f, 14.08f); lineTo(17.32f, 14.26f); lineTo(16.92f, 14.36f); lineTo(16.50f, 14.40f); lineTo(16.08f, 14.36f); lineTo(15.68f, 14.26f); lineTo(15.30f, 14.08f); lineTo(14.96f, 13.84f); lineTo(14.66f, 13.54f); lineTo(14.42f, 13.20f); lineTo(14.24f, 12.82f); lineTo(14.14f, 12.42f); lineTo(14.10f, 12.00f); lineTo(14.14f, 11.58f); lineTo(14.24f, 11.18f); lineTo(14.42f, 10.80f); lineTo(14.66f, 10.46f); lineTo(14.96f, 10.16f); lineTo(15.30f, 9.92f); lineTo(15.68f, 9.74f); lineTo(16.08f, 9.64f); lineTo(16.50f, 9.60f); lineTo(16.92f, 9.64f); lineTo(17.32f, 9.74f); lineTo(17.70f, 9.92f); lineTo(18.04f, 10.16f); lineTo(18.34f, 10.46f); lineTo(18.58f, 10.80f); lineTo(18.76f, 11.18f); lineTo(18.86f, 11.58f); lineTo(18.90f, 12.00f); close() }
         }.build()
     }
+
+    val Permissions: ImageVector by lazy {
+        ImageVector.Builder(name = "Permissions", defaultWidth = 28.dp, defaultHeight = 28.dp, viewportWidth = 24f, viewportHeight = 24f).apply {
+            path(fill = SolidColor(Color.Transparent), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) { moveTo(12.00f, 3.50f); lineTo(18.50f, 5.80f); lineTo(18.50f, 11.50f); quadTo(18.50f, 16.80f, 12.00f, 20.50f); quadTo(5.50f, 16.80f, 5.50f, 11.50f); lineTo(5.50f, 5.80f); close() }
+            path(fill = SolidColor(Color.Transparent), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) { moveTo(9.00f, 11.80f); lineTo(11.20f, 14.00f); lineTo(15.20f, 9.60f) }
+        }.build()
+    }
+
+    val Log: ImageVector by lazy {
+        ImageVector.Builder(name = "Log", defaultWidth = 28.dp, defaultHeight = 28.dp, viewportWidth = 24f, viewportHeight = 24f).apply {
+            path(fill = SolidColor(Color.Transparent), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) { moveTo(6.00f, 3.50f); lineTo(12.40f, 3.50f); quadTo(14.00f, 3.50f, 15.13f, 4.63f); lineTo(16.87f, 6.37f); quadTo(18.00f, 7.50f, 18.00f, 9.10f); lineTo(18.00f, 18.90f); quadTo(18.00f, 20.50f, 16.40f, 20.50f); lineTo(7.60f, 20.50f); quadTo(6.00f, 20.50f, 6.00f, 18.90f); lineTo(6.00f, 3.50f) }
+            path(fill = SolidColor(Color.Transparent), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) { moveTo(14.00f, 3.50f); lineTo(14.00f, 5.90f); quadTo(14.00f, 7.50f, 15.60f, 7.50f); lineTo(18.00f, 7.50f) }
+            path(fill = SolidColor(Color.Transparent), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) { moveTo(9.00f, 11.50f); lineTo(15.00f, 11.50f) }
+            path(fill = SolidColor(Color.Transparent), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) { moveTo(9.00f, 15.00f); lineTo(13.50f, 15.00f) }
+        }.build()
+    }
+    val Copy: ImageVector by lazy {
+        ImageVector.Builder(name = "Copy", defaultWidth = 28.dp, defaultHeight = 28.dp, viewportWidth = 24f, viewportHeight = 24f).apply {
+            path(fill = SolidColor(Color.Transparent), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) { moveTo(9.50f, 9.50f); lineTo(17.90f, 9.50f); quadTo(19.50f, 9.50f, 19.50f, 11.10f); lineTo(19.50f, 18.90f); quadTo(19.50f, 20.50f, 17.90f, 20.50f); lineTo(11.10f, 20.50f); quadTo(9.50f, 20.50f, 9.50f, 18.90f); lineTo(9.50f, 9.50f) }
+            path(fill = SolidColor(Color.Transparent), stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) { moveTo(14.50f, 9.50f); lineTo(14.50f, 5.10f); quadTo(14.50f, 3.50f, 12.90f, 3.50f); lineTo(6.10f, 3.50f); quadTo(4.50f, 3.50f, 4.50f, 5.10f); lineTo(4.50f, 14.50f) }
+        }.build()
+    }
     fun byKind(kind: String): ImageVector = when (kind) {
         "models" -> Models
         "save" -> Save
@@ -195,6 +217,8 @@ object SettingsIcons {
         "retouch" -> Retouch
         "export" -> Export
         "update" -> Update
+        "permissions" -> Permissions
+        "log" -> Log
         else -> About
     }
 }

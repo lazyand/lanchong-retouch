@@ -215,6 +215,7 @@ object RetouchPipeline {
         onStage("正在分析光线与色彩…")
         val analysis = StringBuilder()
         var llmError: String? = null
+        com.lanchong.app.service.DiagLog.log(context, "线程策略[分析]: " + runCatching { NativeEngine.nativeInfo() }.getOrDefault("读取失败"))
         val latent = timed("分析") {
             withResidency("retouch-llm", ModelResidencyRegistry.UNITS_LLM) {
             NativeEngine.llmGenerate(gguf.absolutePath, imageEmbd, prompt, object : NativeEngine.Callback {

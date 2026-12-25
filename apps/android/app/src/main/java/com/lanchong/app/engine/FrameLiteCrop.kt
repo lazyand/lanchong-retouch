@@ -63,6 +63,7 @@ object FrameLiteCrop {
         val feedH = feed.height
         val rgb = toRgbBytes(feed)
         if (feed !== src) feed.recycle()
+        com.lanchong.app.service.DiagLog.log(context, "线程策略[构图]: " + runCatching { NativeEngine.nativeInfo() }.getOrDefault("读取失败"))
         var error: String? = null
         val text = try {
             NativeEngine.frameliteCrop(
