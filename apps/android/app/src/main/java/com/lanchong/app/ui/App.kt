@@ -248,6 +248,8 @@ fun LanChongApp() {
     // 调色包就绪走唯一入口查清单（审计 P1-6），missing 只作展示明细
     var retouchReady by remember { mutableStateOf(false) }
     var retouchIncompatible by remember { mutableStateOf(false) }
+    // 首页「去导入模型」直达设置→模型管理；普通进设置回一级目录
+    var settingsOpenModels by remember { mutableStateOf(false) }
 
     LaunchedEffect(screen, modelsVersion) {
         withContext(Dispatchers.IO) {
@@ -780,20 +782,22 @@ fun LanChongApp() {
             toast = "调色任务进行中，可浏览缓存，取消当前任务后才能发起新任务"
             return
         }
-        val uri = pickedUri
-        if (uri == null) {
-            // 未选图点开始：先选图（选完回首页，再点开始）
-            launchPicker()
-            return
-        }
-        // 就绪唯一入口查清单（审计 P1-6）：文件齐全但清单不兼容也不放行
+        // 模型门禁优先于选图：未导入时按钮是「去导入模型」，
+        // 点击直达模型管理，不能先弹选图选择器（文案行为一致）
         if (!ModelStore.packReady(context, "retouch")) {
             toast = if (ModelStore.manifestIncompatible(context, "retouch")) {
                 "权重版本不兼容，请删除调色包后重新下载或导入"
             } else {
-                "权重不完整，先导入权重包"
+                "先导入调色模型，导入后即可开始"
             }
+            settingsOpenModels = true
             screen = Screen.Settings
+            return
+        }
+        val uri = pickedUri
+        if (uri == null) {
+            // 未选图点开始：先选图（选完回首页，再点开始）
+            launchPicker()
             return
         }
         if (mode == Modes.Mode.Param &&
@@ -1196,7 +1200,7 @@ fun LanChongApp() {
                             }
                         }
                     },
-                    onSettings = { screen = Screen.Settings }
+                    onSettings = { settingsOpenModels = false; screen = Screen.Settings }
                 )
                 Screen.Analyzing -> AnalyzingScreen(
                     preview = taskPreview ?: preview,
@@ -1259,7 +1263,7 @@ fun LanChongApp() {
                         if (uri != null) startRetouch(uri) else screen = Screen.Home
                     },
                     onRepick = { repickToHome() },
-                    onModels = { screen = Screen.Settings },
+                    onModels = { settingsOpenModels = true; screen = Screen.Settings },
                     onHome = { screen = Screen.Home }
                 )
                 Screen.Saved -> SavedScreen(
@@ -1313,6 +1317,7 @@ fun LanChongApp() {
                     onBack = { screen = modelsReturn }
                 )
                 Screen.Settings -> SettingsScreen(
+                    openModelsInitially = settingsOpenModels,
                     appTheme = appTheme,
                     onThemeChange = { value ->
                         appTheme = value
@@ -1850,8 +1855,8 @@ private fun HomeScreen(
     PrimaryButton(
         when {
             retouchRunning -> "调色进行中…"
-            retouchIncompatible -> "权重版本不兼容，去设置处理"
-            !retouchReady -> "先导入权重包"
+            retouchIncompatible -> "权重版本不兼容，去处理模型"
+            !retouchReady -> "去导入模型"
             else -> "开始调色"
         },
         enabled = ViewFlowPolicy.canStartRetouch(retouchRunning),

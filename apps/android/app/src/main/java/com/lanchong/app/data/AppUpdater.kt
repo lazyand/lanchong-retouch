@@ -1,11 +1,17 @@
 package com.lanchong.app.data
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
+import com.lanchong.app.MainActivity
+import com.lanchong.app.R
 import com.lanchong.app.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -130,9 +136,12 @@ object AppUpdater {
             val part = File(dir, avail.asset.name + ".part")
             val dest = File(dir, avail.asset.name)
             try {
-                _state.value = State.Downloading(0, avail.asset.sizeBytes)
-                downloadTo(avail.asset.downloadUrl, part) { done ->
+                val existing = if (part.exists()) part.length() else 0L
+                _state.value = State.Downloading(existing, avail.asset.sizeBytes)
+                notifyProgress(appCtx, avail.version, existing, avail.asset.sizeBytes)
+                downloadTo(avail.asset.downloadUrl, part, avail.asset.sizeBytes) { done ->
                     _state.value = State.Downloading(done, avail.asset.sizeBytes)
+                    notifyProgress(appCtx, avail.version, done, avail.asset.sizeBytes)
                 }
                 if (avail.asset.sizeBytes > 0 && part.length() != avail.asset.sizeBytes) {
                     part.delete()
@@ -150,15 +159,17 @@ object AppUpdater {
                     part.copyTo(dest, overwrite = true); part.delete()
                 }
                 _state.value = State.Downloaded(dest, avail.version)
+                notifyDone(appCtx, avail.version)
             } catch (e: CancellationException) {
-                part.delete()
+                // 取消保留 .part 断点，下次 Range 续传
+                cancelProgressNotification(appCtx)
                 _state.value = avail
                 throw e
             } catch (e: HttpError) {
-                part.delete()
+                cancelProgressNotification(appCtx)
                 _state.value = State.Failed(UpdatePolicy.errorForHttp(e.code))
             } catch (e: Exception) {
-                part.delete()
+                cancelProgressNotification(appCtx)
                 _state.value = State.Failed(UpdatePolicy.UpdateError.NoNetwork)
             }
         }
@@ -220,39 +231,163 @@ object AppUpdater {
         }
     }
 
-    private fun downloadTo(url: String, dest: File, onProgress: (Long) -> Unit) {
-        var current = url
-        repeat(6) {
-            val conn = open(current)
-            try {
-                when (conn.responseCode) {
-                    in 200..299 -> {
-                        conn.inputStream.use { input ->
-                            dest.outputStream().use { out ->
-                                val buf = ByteArray(64 * 1024)
-                                var done = 0L
-                                while (true) {
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    out.write(buf, 0, n)
-                                    done += n
-                                    onProgress(done)
+    /**
+     * Range 断点续传（复用 DownloadPolicy，与模型下载器同一策略）：
+     * 206 起点一致追加写，200 不支持 Range 截断重写，416/206 错位删断点重发一次。
+     * 取消/失败保留 .part。
+     */
+    private fun downloadTo(
+        url: String, dest: File, totalBytes: Long, onProgress: (Long) -> Unit
+    ) {
+        var retriedFresh = false
+        while (true) {
+            when (DownloadPolicy.resumeDecision(
+                if (dest.exists()) dest.length() else 0L, totalBytes
+            )) {
+                DownloadPolicy.ResumeDecision.AlreadyComplete -> {
+                    onProgress(dest.length()); return
+                }
+                DownloadPolicy.ResumeDecision.DiscardAndRestart -> dest.delete()
+                else -> Unit
+            }
+            val existing = if (dest.exists()) dest.length() else 0L
+            var current = url
+            var restartFresh = false
+            redirectLoop@ for (hop in 0 until 6) {
+                val conn = open(current)
+                if (existing > 0) {
+                    conn.setRequestProperty("Range", "bytes=$existing-")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in intArrayOf(301, 302, 303, 307, 308)) {
+                        current = conn.getHeaderField("Location")
+                            ?: throw HttpError(code)
+                        continue@redirectLoop
+                    }
+                    when (DownloadPolicy.responseDecision(
+                        existing, code,
+                        DownloadPolicy.parseContentRangeStart(
+                            conn.getHeaderField("Content-Range")
+                        )
+                    )) {
+                        DownloadPolicy.ResponseDecision.Append,
+                        DownloadPolicy.ResponseDecision.RestartWithBody -> {
+                            val append = code == 206
+                            var done = if (append) existing else 0L
+                            conn.inputStream.use { input ->
+                                java.io.FileOutputStream(dest, append).use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        if (job?.isActive == false) {
+                                            throw CancellationException()
+                                        }
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        out.write(buf, 0, n)
+                                        done += n
+                                        if (DownloadPolicy.exceedsExpected(done, totalBytes)) {
+                                            throw HttpError(-2)
+                                        }
+                                        onProgress(done)
+                                    }
                                 }
                             }
+                            return
                         }
-                        return
+                        DownloadPolicy.ResponseDecision.RetryFreshRequest -> {
+                            restartFresh = true
+                            break@redirectLoop
+                        }
+                        DownloadPolicy.ResponseDecision.Fail -> throw HttpError(code)
                     }
-                    301, 302, 303, 307, 308 -> {
-                        current = conn.getHeaderField("Location")
-                            ?: throw HttpError(conn.responseCode)
-                    }
-                    else -> throw HttpError(conn.responseCode)
+                } finally {
+                    conn.disconnect()
                 }
-            } finally {
-                conn.disconnect()
             }
+            if (restartFresh && !retriedFresh) {
+                retriedFresh = true
+                dest.delete()
+                continue
+            }
+            throw HttpError(-1)
         }
-        throw HttpError(-1)
+    }
+
+    // ---- 更新下载通知（复用处理进度渠道与通知权限） ----
+    private const val CHANNEL_ID = "processing"
+    private const val PROGRESS_NOTIFICATION_ID = 1003
+    private const val DONE_NOTIFICATION_ID = 1004
+    @Volatile private var lastNotifyPercent = -1
+    @Volatile private var lastNotifyAt = 0L
+
+    private fun ensureChannel(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID, "调色进度", NotificationManager.IMPORTANCE_LOW
+            ).apply { setShowBadge(false) }
+        )
+    }
+
+    private fun openAppIntent(context: Context, requestCode: Int): PendingIntent =
+        PendingIntent.getActivity(
+            context, requestCode,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+    private fun notifyProgress(context: Context, version: String, done: Long, total: Long) {
+        val percent = if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else 0
+        val now = System.currentTimeMillis()
+        if (percent == lastNotifyPercent && now - lastNotifyAt < 1000) return
+        if (now - lastNotifyAt < 500 && percent < 100) return
+        lastNotifyPercent = percent; lastNotifyAt = now
+        ensureChannel(context)
+        val mb = { b: Long -> "%.1f".format(b / 1048576.0) }
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_processing)
+            .setContentTitle("正在下载更新 v$version")
+            .setContentText("$percent% · ${mb(done)} / ${mb(total)} MB")
+            .setProgress(100, percent, total <= 0)
+            .setContentIntent(openAppIntent(context, 3))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                ?.notify(PROGRESS_NOTIFICATION_ID, notif)
+        }
+    }
+
+    private fun cancelProgressNotification(context: Context) {
+        lastNotifyPercent = -1
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                ?.cancel(PROGRESS_NOTIFICATION_ID)
+        }
+    }
+
+    private fun notifyDone(context: Context, version: String) {
+        cancelProgressNotification(context)
+        ensureChannel(context)
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_processing)
+            .setContentTitle("更新下载完成")
+            .setContentText("v$version 已下载，点开安装")
+            .setContentIntent(openAppIntent(context, 4))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                ?.notify(DONE_NOTIFICATION_ID, notif)
+        }
     }
 
     private fun sha256Hex(file: File): String {
