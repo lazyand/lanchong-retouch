@@ -8,7 +8,9 @@
 #include <jni.h>
 #include <android/log.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -220,15 +222,84 @@ struct LlamaCtx {
     explicit operator bool() const { return ctx != nullptr; }
 };
 
+// ---------------- 大核识别与线程策略 ----------------
+// 写死 6 线程在 1+3+4 结构（如天玑 9200+）上必有 2 线程落小核，
+// ggml 每步同步等最慢线程，实测分析阶段 712s（小米14 8Gen3 1+5+2 约 19s）。
+// 按 cpuinfo_max_freq 分档：频率 >= 最高频*0.75 视为大核（含超大核），
+// 线程数 = 大核数钳制 2..6（8Gen3->6，天玑9200+->4），并绑核到大核集合。
+// 频率不可读时回退 4 线程不绑核。poll 保持 0（单变量验证：先只改
+// 线程数+绑核，自旋发热问题不回退；若天玑仍慢再评估小 poll 值）。
+struct CpuPolicy {
+    std::vector<int> bigCores;  // 大核编号（已按频率降序，最多 6 个）
+    int threads = 4;
+    bool detected = false;
+};
+
+const CpuPolicy& cpuPolicy() {
+    static const CpuPolicy policy = [] {
+        CpuPolicy pol;
+        std::vector<std::pair<long, int>> freqs;  // (max_freq kHz, cpu id)
+        for (int i = 0; i < 64; i++) {
+            char path[128];
+            snprintf(path, sizeof(path),
+                     "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+            FILE* f = fopen(path, "r");
+            if (!f) continue;
+            long khz = 0;
+            if (fscanf(f, "%ld", &khz) == 1 && khz > 0) freqs.emplace_back(khz, i);
+            fclose(f);
+        }
+        if (freqs.size() < 2) {
+            LOGE("大核识别失败（cpuinfo_max_freq 不可读），回退 %d 线程不绑核", pol.threads);
+            return pol;
+        }
+        long maxKhz = 0;
+        for (auto& kv : freqs) maxKhz = std::max(maxKhz, kv.first);
+        std::sort(freqs.begin(), freqs.end(),
+                  [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (auto& kv : freqs) {
+            if (kv.first >= maxKhz * 3 / 4 && (int)pol.bigCores.size() < 6)
+                pol.bigCores.push_back(kv.second);
+        }
+        pol.detected = !pol.bigCores.empty();
+        pol.threads = std::clamp((int)pol.bigCores.size(), 2, 6);
+        std::string cores;
+        for (int c : pol.bigCores) cores += std::to_string(c) + ",";
+        LOGI("大核识别: 共%zu核 最高频%ldkHz 大核[%s] 线程数%d",
+             freqs.size(), maxKhz, cores.c_str(), pol.threads);
+        return pol;
+    }();
+    return policy;
+}
+
+int llamaThreads() { return cpuPolicy().threads; }
+
+std::string cpuPolicyInfo() {
+    const auto& pol = cpuPolicy();
+    std::string cores;
+    for (int c : pol.bigCores) cores += std::to_string(c) + ",";
+    return "threads=" + std::to_string(pol.threads) +
+           " bigCores=[" + cores + "] detected=" + (pol.detected ? "1" : "0");
+}
+
 LlamaCtx makeLlamaCtx(llama_model* model, llama_context_params cparams) {
     LlamaCtx out;
     out.ctx = llama_init_from_model(model, cparams);
     if (!out.ctx) return out;
     auto tpp = ggml_threadpool_params_default(cparams.n_threads);
     tpp.poll = 0;  // 不自旋，间隙 cond 等待
+    const auto& pol = cpuPolicy();
+    if (pol.detected) {
+        for (int c : pol.bigCores) {
+            if (c >= 0 && c < GGML_MAX_N_THREADS) tpp.cpumask[c] = true;
+        }
+        tpp.strict_cpu = true;  // 每线程钉一个大核，轮转分配
+    }
     out.pool = ggml_threadpool_new(&tpp);
     if (out.pool) {
         llama_attach_threadpool(out.ctx, out.pool, nullptr);
+        LOGI("threadpool 就绪: %s strict=%d", cpuPolicyInfo().c_str(),
+             pol.detected ? 1 : 0);
     } else {
         // 建池失败不挡推理：回退 ggml 自动池（默认 poll），仅记日志
         LOGE("ggml threadpool 创建失败，回退默认池");
@@ -242,7 +313,8 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_lanchong_app_engine_NativeEngine_nativeInfo(JNIEnv* env, jobject) {
-    return env->NewStringUTF("MNN 3.6.2 (CPU) + llama.cpp (GGUF Q8_0), arm64-v8a");
+    std::string info = "MNN 3.6.2 (CPU) + llama.cpp (GGUF Q8_0), arm64-v8a, " + cpuPolicyInfo();
+    return env->NewStringUTF(info.c_str());
 }
 
 JNIEXPORT jstring JNICALL
@@ -396,8 +468,8 @@ Java_com_lanchong_app_engine_NativeEngine_llmGenerate(
     auto cparams = llama_context_default_params();
     cparams.n_ctx = 2048;  // Param 模式 prompt 长达 ~890 token
     cparams.n_batch = 512;
-    cparams.n_threads = 6;
-    cparams.n_threads_batch = 6;
+    cparams.n_threads = llamaThreads();
+    cparams.n_threads_batch = llamaThreads();
     cparams.embeddings = true;
     cparams.pooling_type = LLAMA_POOLING_TYPE_NONE;
     auto ctx = makeLlamaCtx(model.get(), cparams);  // poll=0 关自旋
@@ -563,8 +635,8 @@ Java_com_lanchong_app_engine_NativeEngine_llmTranslate(
     auto cparams = llama_context_default_params();
     cparams.n_ctx = 2048;
     cparams.n_batch = 512;
-    cparams.n_threads = 6;
-    cparams.n_threads_batch = 6;
+    cparams.n_threads = llamaThreads();
+    cparams.n_threads_batch = llamaThreads();
     auto ctx = makeLlamaCtx(model.get(), cparams);  // poll=0 关自旋
     if (!ctx) {
         cb.error("翻译 context 创建失败");
@@ -688,8 +760,8 @@ Java_com_lanchong_app_engine_NativeEngine_frameliteCrop(
     auto cparams = llama_context_default_params();
     cparams.n_ctx = 1024;  // <=576 图像 token + prompt + <=32 输出
     cparams.n_batch = 512;
-    cparams.n_threads = 6;
-    cparams.n_threads_batch = 6;
+    cparams.n_threads = llamaThreads();
+    cparams.n_threads_batch = llamaThreads();
     auto ctx = makeLlamaCtx(model.get(), cparams);  // poll=0 关自旋
     if (!ctx) {
         cb.error("构图 context 创建失败");
@@ -698,7 +770,7 @@ Java_com_lanchong_app_engine_NativeEngine_frameliteCrop(
     mtmd_context_params vparams = mtmd_context_params_default();
     vparams.use_gpu = false;
     vparams.print_timings = false;
-    vparams.n_threads = 6;
+    vparams.n_threads = llamaThreads();
     vparams.warmup = false;
     vparams.image_min_tokens = 64;
     vparams.image_max_tokens = 576;
