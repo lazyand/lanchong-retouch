@@ -79,6 +79,7 @@ private enum class SettingsPage(val title: String) {
  */
 @Composable
 internal fun SettingsScreen(
+    openModelsInitially: Boolean = false,
     appTheme: AppTheme,
     onThemeChange: (AppTheme) -> Unit,
     missing: List<Triple<String, String, Long>>,
@@ -116,7 +117,7 @@ internal fun SettingsScreen(
     onQualityChange: (Int) -> Unit,
     onBack: () -> Unit
 ) {
-    var page by remember { mutableStateOf(SettingsPage.Root) }
+    var page by remember(openModelsInitially) { mutableStateOf(if (openModelsInitially) SettingsPage.Models else SettingsPage.Root) }
     BackHandler(enabled = page != SettingsPage.Root) {
         page = if (page == SettingsPage.DiagLog) SettingsPage.About else SettingsPage.Root
     }
