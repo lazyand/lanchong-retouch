@@ -166,6 +166,7 @@ fun LanChongApp() {
     var promptText by remember { mutableStateOf(SettingsStore.prompt(context)) }
     var translateEnabled by remember { mutableStateOf(SettingsStore.translate(context)) }
     var smartCrop by remember { mutableStateOf(SettingsStore.smartCrop(context)) }
+    var compareOnFinish by remember { mutableStateOf(SettingsStore.compareOnFinish(context)) }
     var appTheme by remember { mutableStateOf(AppTheme.fromKey(SettingsStore.theme(context))) }
     // 本次结果的智能构图状态（结果页标注/警告/详情左图标签用）
     var cropApplied by remember { mutableStateOf(false) }
@@ -445,9 +446,13 @@ fun LanChongApp() {
                     when (ViewFlowPolicy.taskEndDestination(screen == Screen.Analyzing)) {
                         ViewFlowPolicy.TaskEndDestination.ApplyNow -> {
                             applyCompletedResult(completed)
-                            // 调色完成先进分界线对比前后，单击图片再沉浸看图
+                            // 调色完成默认落分析结果页；设置开「默认显示对比线」才直进对比页
                             immersiveKind = null
-                            screen = Screen.Detail
+                            screen = if (ViewFlowPolicy.finishOpensCompare(compareOnFinish)) {
+                                Screen.Detail
+                            } else {
+                                Screen.Result
+                            }
                         }
                         ViewFlowPolicy.TaskEndDestination.HoldPending -> {
                             // 正在主页/浏览缓存：不抢屏、不覆盖当前结果，
@@ -1184,7 +1189,11 @@ fun LanChongApp() {
                             pendingResult = null
                             applyCompletedResult(done)
                             immersiveKind = null
-                            screen = Screen.Detail
+                            screen = if (ViewFlowPolicy.finishOpensCompare(compareOnFinish)) {
+                                Screen.Detail
+                            } else {
+                                Screen.Result
+                            }
                         }
                     },
                     onSettings = { screen = Screen.Settings }
@@ -1346,6 +1355,11 @@ fun LanChongApp() {
                     onSmartCropChange = { value ->
                         smartCrop = value
                         SettingsStore.setSmartCrop(context, value)
+                    },
+                    compareOnFinish = compareOnFinish,
+                    onCompareOnFinishChange = { value ->
+                        compareOnFinish = value
+                        SettingsStore.setCompareOnFinish(context, value)
                     },
                     frameliteReady = remember(modelsVersion) {
                         ModelStore.packReady(context, "framelite")
@@ -1521,11 +1535,16 @@ internal fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () ->
 }
 
 @Composable
-internal fun SecondaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun SecondaryButton(
+    text: String,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     val interaction = remember { MutableInteractionSource() }
     Button(
         onClick = onClick, enabled = enabled, interactionSource = interaction,
-        modifier = Modifier.fillMaxWidth().height(54.dp).scale(rememberPressScale(interaction)),
+        modifier = modifier.fillMaxWidth().height(54.dp).scale(rememberPressScale(interaction)),
         shape = RoundedCornerShape(999.dp),
         colors = ButtonDefaults.buttonColors(containerColor = CardColor, contentColor = Ink)
     ) { Text(text, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium) }

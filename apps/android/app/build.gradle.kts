@@ -12,8 +12,8 @@ android {
         applicationId = "com.lanchong.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40
-        versionName = "2.3.24"
+        versionCode = 46
+        versionName = "2.3.30"
         ndk { abiFilters += "arm64-v8a" }
     }
     // 签名策略（详见 docs/signing.md）：

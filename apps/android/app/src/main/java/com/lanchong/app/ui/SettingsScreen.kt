@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,9 +69,8 @@ import kotlin.math.roundToInt
 
 /** 设置二级页。 */
 private enum class SettingsPage(val title: String) {
-    Root("设置"), Models("模型管理"), SaveLocation("保存位置"),
-    ResultCachePage("结果缓存"), Appearance("外观"),
-    Retouch("调色"), Export("导出与存储"), About("关于"), Update("检查更新")
+    Root("设置"), Models("模型管理"), Permissions("权限"),
+    Appearance("外观"), Retouch("调色"), Export("导出与存储"), About("关于"), DiagLog("诊断日志")
 }
 
 /**
@@ -92,6 +93,8 @@ internal fun SettingsScreen(
     onModelDownloaded: (ModelPack) -> Unit,
     smartCropEnabled: Boolean,
     onSmartCropChange: (Boolean) -> Unit,
+    compareOnFinish: Boolean,
+    onCompareOnFinishChange: (Boolean) -> Unit,
     frameliteReady: Boolean,
     frameliteBytes: Long,
     onImportFrameliteModel: () -> Unit,
@@ -114,14 +117,16 @@ internal fun SettingsScreen(
     onBack: () -> Unit
 ) {
     var page by remember { mutableStateOf(SettingsPage.Root) }
-    BackHandler(enabled = page != SettingsPage.Root) { page = SettingsPage.Root }
+    BackHandler(enabled = page != SettingsPage.Root) {
+        page = if (page == SettingsPage.DiagLog) SettingsPage.About else SettingsPage.Root
+    }
 
     // retouchReady 由调用方走就绪唯一入口查清单传入（审计 P1-6），
     // 不再拿 missing.isEmpty() 当就绪绕过清单。
     // 卡片边距 15dp 由调用方页面 padding 给定，转场容器全幅不内缩（白柱根因修复 v2.3.23）
     PageHost(
         target = page,
-        order = { if (it == SettingsPage.Root) 0 else 1 },
+        order = { when (it) { SettingsPage.Root -> 0; SettingsPage.DiagLog -> 2; else -> 1 } },
         background = LocalPalette.current.bg
     ) { current ->
         // 不透明背景+裁剪：转场时旧页文字不透出重叠（残影修复）
@@ -140,14 +145,24 @@ internal fun SettingsScreen(
 "${listOf(retouchReady, frameliteReady, hasTranslateModel).count { it }}/3 已就绪"
                             , icon = "models") { page = SettingsPage.Models }
                             EntryDivider()
-                            SettingsEntryRow("保存位置",
-                                if (SettingsStore.saveTreeUri(LocalContext.current) != null)
-                                    "自定义" else "相册",
-                                icon = "save") { page = SettingsPage.SaveLocation }
-                            EntryDivider()
-                            SettingsEntryRow("结果缓存",
-                                "上限 ${SettingsStore.cacheMaxEntries(LocalContext.current)} 条",
-                                icon = "cache") { page = SettingsPage.ResultCachePage }
+                            run {
+                                val ctx = LocalContext.current
+                                val notifOk = androidx.core.app.NotificationManagerCompat
+                                    .from(ctx).areNotificationsEnabled()
+                                val batteryOk = ctx.getSystemService(
+                                    android.os.PowerManager::class.java
+                                )?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+                                SettingsEntryRow(
+                                    "权限",
+                                    when {
+                                        notifOk && batteryOk -> "通知与电池已就绪"
+                                        !notifOk && !batteryOk -> "通知、电池未开启"
+                                        !notifOk -> "通知未开启"
+                                        else -> "电池未豁免"
+                                    },
+                                    icon = "permissions"
+                                ) { page = SettingsPage.Permissions }
+                            }
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -160,7 +175,11 @@ internal fun SettingsScreen(
                                 if (smartCropEnabled) "智能构图开" else "智能构图关"
                             , icon = "retouch") { page = SettingsPage.Retouch }
                             EntryDivider()
-                            SettingsEntryRow("导出与存储", "JPEG $jpegQuality", icon = "export") { page = SettingsPage.Export }
+                            SettingsEntryRow("导出与存储",
+                                "JPEG $jpegQuality · " +
+                                    if (SettingsStore.saveTreeUri(LocalContext.current) != null)
+                                        "自定义目录" else "相册",
+                                icon = "export") { page = SettingsPage.Export }
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -168,10 +187,6 @@ internal fun SettingsScreen(
                         Column {
                             SettingsEntryRow("关于", "v${BuildConfig.VERSION_NAME}", icon = "about") {
                                 page = SettingsPage.About
-                            }
-                            EntryDivider()
-                            SettingsEntryRow("检查更新", "当前 v${BuildConfig.VERSION_NAME}", icon = "update") {
-                                page = SettingsPage.Update
                             }
                         }
                     }
@@ -227,6 +242,8 @@ internal fun SettingsScreen(
                 SettingsPage.Retouch -> RetouchSettingsPage(
                     smartCropEnabled = smartCropEnabled,
                     onSmartCropChange = onSmartCropChange,
+                    compareOnFinish = compareOnFinish,
+                    onCompareOnFinishChange = onCompareOnFinishChange,
                     promptText = promptText,
                     onSavePrompt = onSavePrompt,
                     onResetPrompt = onResetPrompt,
@@ -273,20 +290,21 @@ internal fun SettingsScreen(
                             )
                         }
                     }
-                }
-                SettingsPage.SaveLocation -> {
-                    SettingsHeader("保存位置", onBack = { page = SettingsPage.Root })
+                    Spacer(Modifier.height(12.dp))
                     SaveLocationCard()
-                }
-                SettingsPage.ResultCachePage -> {
-                    SettingsHeader("结果缓存", onBack = { page = SettingsPage.Root })
+                    Spacer(Modifier.height(12.dp))
                     ResultCacheCard()
                 }
-                SettingsPage.Update -> {
-                    SettingsHeader("检查更新", onBack = { page = SettingsPage.Root })
-                    UpdateCard()
-                }
-                SettingsPage.About -> AboutSettingsPage(onBack = { page = SettingsPage.Root })
+                SettingsPage.Permissions -> PermissionsSettingsPage(
+                    onBack = { page = SettingsPage.Root }
+                )
+                SettingsPage.About -> AboutSettingsPage(
+                    onBack = { page = SettingsPage.Root },
+                    onOpenDiagLog = { page = SettingsPage.DiagLog }
+                )
+                SettingsPage.DiagLog -> DiagLogSettingsPage(
+                    onBack = { page = SettingsPage.About }
+                )
             }
         }
     }
@@ -576,6 +594,8 @@ private fun ModelPackCard(
 private fun RetouchSettingsPage(
     smartCropEnabled: Boolean,
     onSmartCropChange: (Boolean) -> Unit,
+    compareOnFinish: Boolean,
+    onCompareOnFinishChange: (Boolean) -> Unit,
     promptText: String,
     onSavePrompt: (String) -> Unit,
     onResetPrompt: () -> Unit,
@@ -609,6 +629,29 @@ private fun RetouchSettingsPage(
             Switch(
                 checked = smartCropEnabled,
                 onCheckedChange = onSmartCropChange,
+                colors = SwitchDefaults.colors(checkedTrackColor = Primary)
+            )
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    SettingsCard(verticalPadding = 18.dp) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("调色完成默认显示对比线", color = Ink, fontSize = 17.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (compareOnFinish) {
+                        "调色完成直接进入分界线对比页，拖动对比线看调色前后。"
+                    } else {
+                        "关闭时调色完成先看分析结果，点图片再进分界线对比。"
+                    },
+                    color = Muted, fontSize = 13.sp, lineHeight = 19.sp
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = compareOnFinish,
+                onCheckedChange = onCompareOnFinishChange,
                 colors = SwitchDefaults.colors(checkedTrackColor = Primary)
             )
         }
@@ -696,10 +739,148 @@ private fun RetouchSettingsPage(
     }
 }
 
-/** 关于二级页：后台运行权限、诊断日志、版本与许可。 */
+/** 关于页诊断日志入口行：标题+副标题（大小/最近时间）+箭头，动作收进详情页。 */
 @Composable
-private fun AboutSettingsPage(onBack: () -> Unit) {
-    SettingsHeader("关于懒虫调色", onBack = onBack)
+private fun DiagLogEntryRow(onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val size = remember { com.lanchong.app.service.DiagLog.sizeBytes(ctx) }
+    val modified = remember { com.lanchong.app.service.DiagLog.lastModified(ctx) }
+    val subtitle = if (size <= 0L) "暂无日志" else {
+        val time = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+            .format(java.util.Date(modified))
+        "${ModelStore.formatSize(size)} · 最近 $time"
+    }
+    Row(
+        Modifier.fillMaxWidth().clickable { onClick() }.height(64.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SettingsRowIcon("log")
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text("诊断日志", color = Ink, fontSize = 17.sp, maxLines = 1)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, color = Muted, fontSize = 13.sp, maxLines = 1)
+        }
+        Icon(SettingsIcons.Chevron, contentDescription = null, tint = Muted,
+            modifier = Modifier.width(20.dp).height(20.dp))
+    }
+}
+
+/** 顶栏圆形图标按钮（与返回按钮同形制），tint 区分普通/破坏性动作。 */
+@Composable
+private fun HeaderIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    Box(
+        Modifier.width(48.dp).height(48.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(LocalPalette.current.card)
+            .border(1.dp, Line, RoundedCornerShape(999.dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = desc, tint = tint,
+            modifier = Modifier.width(24.dp).height(24.dp))
+    }
+}
+
+/**
+ * 诊断日志详情页：顶栏标题+复制/清除图标（清除红色、确认弹窗），
+ * 推理线程信息置顶，正文等宽字体可选中、随页面滚动；空状态文案。
+ */
+@Composable
+private fun DiagLogSettingsPage(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    var logVersion by remember { mutableStateOf(0) }
+    var copied by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val logText = remember(logVersion) { com.lanchong.app.service.DiagLog.read(ctx) }
+    val threadInfo = remember {
+        runCatching { com.lanchong.app.engine.NativeEngine.nativeInfo() }
+            .getOrDefault("线程信息读取失败")
+    }
+    LaunchedEffect(Unit) {
+        com.lanchong.app.service.DiagLog.log(ctx, "线程策略: $threadInfo")
+    }
+    // 顶栏：返回左、标题居中、复制/清除右（次要动作收进顶栏，不堆按钮）
+    Box(Modifier.fillMaxWidth().height(52.dp)) {
+        Box(
+            Modifier.width(48.dp).height(48.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(LocalPalette.current.card)
+                .border(1.dp, Line, RoundedCornerShape(999.dp))
+                .clickable { onBack() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(SettingsIcons.Back, contentDescription = "返回", tint = Ink,
+                modifier = Modifier.width(26.dp).height(26.dp))
+        }
+        Text("诊断日志", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.Center))
+        Row(
+            Modifier.align(Alignment.CenterEnd),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HeaderIconButton(SettingsIcons.Copy, "复制日志", if (copied) Green else Ink) {
+                val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText(
+                    "懒虫调色诊断日志", logText))
+                copied = true
+            }
+            HeaderIconButton(SettingsIcons.Delete, "清除日志", Red) { confirmClear = true }
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+    Text("推理线程：$threadInfo", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+    Spacer(Modifier.height(12.dp))
+    SettingsCard(verticalPadding = 16.dp) {
+        if (logText.isBlank()) {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(SettingsIcons.Log, contentDescription = null, tint = Muted,
+                    modifier = Modifier.width(36.dp).height(36.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("暂无诊断日志", color = Ink, fontSize = 15.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("调色处理时会自动记录阶段与后台状态。",
+                    color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+        } else {
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(
+                    logText, color = Ink, fontSize = 11.sp, lineHeight = 16.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清除诊断日志？") },
+            text = { Text("清除后无法恢复。排查问题时可能需要这份日志，建议先复制保存。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    com.lanchong.app.service.DiagLog.clear(ctx)
+                    confirmClear = false; copied = false; logVersion++
+                }) { Text("清除", color = Red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+/** 权限二级页：通知权限、电池无限制（后台运行保活）。诊断日志只在关于页。 */
+@Composable
+private fun PermissionsSettingsPage(onBack: () -> Unit) {
+    SettingsHeader("权限", onBack = onBack)
     SettingsCard(verticalPadding = 18.dp) {
         Column {
             val ctx = LocalContext.current
@@ -754,25 +935,27 @@ private fun AboutSettingsPage(onBack: () -> Unit) {
             }
             Text(
                 "另建议在系统设置里为懒虫调色开启「自启动」，并在最近任务里锁定卡片。" +
-                    "若后台仍停滞，导出诊断日志发给开发者定位。",
+                    "若后台仍停滞，在「关于」页导出诊断日志发给开发者定位。",
                 color = Muted, fontSize = 13.sp, lineHeight = 19.sp
             )
-            Spacer(Modifier.height(8.dp))
-            var showLog by remember { mutableStateOf(false) }
-            SecondaryButton(if (showLog) "收起诊断日志" else "查看诊断日志", onClick = { showLog = !showLog })
-            if (showLog) {
-                Spacer(Modifier.height(8.dp))
-                val logText = remember(showLog) { com.lanchong.app.service.DiagLog.read(ctx) }
-                androidx.compose.foundation.text.selection.SelectionContainer {
-                    Text(logText.takeLast(4000), color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
-                }
-            }
         }
+    }
+}
+
+/** 关于二级页：检查更新、版本与许可。 */
+@Composable
+private fun AboutSettingsPage(onBack: () -> Unit, onOpenDiagLog: () -> Unit) {
+    SettingsHeader("关于懒虫调色", onBack = onBack)
+    UpdateCard()
+    Spacer(Modifier.height(12.dp))
+    SettingsCard() {
+        DiagLogEntryRow(onClick = onOpenDiagLog)
     }
     Spacer(Modifier.height(12.dp))
     Text(
-        "懒虫调色 v${BuildConfig.VERSION_NAME} · Apache-2.0 开源 · 照片与调色全程本地处理，不出手机；" +
-            "联网仅用于你在「模型管理」里主动下载权重包。权重存放在应用目录，卸载应用会一并删除。\n" +
+        "懒虫调色 v${BuildConfig.VERSION_NAME} · GPL-3.0 开源 · 照片与调色全程本地处理，不出手机；" +
+            "联网仅用于你在「模型管理」里主动下载权重包、以及在上方主动检查更新。" +
+            "权重存放在应用目录，卸载应用会一并删除。\n" +
             "模型许可：VeraRetouch 权重禁商用；FrameLite、OPUS-MT 以其各自开源许可为准。",
         color = Muted, fontSize = 12.sp, lineHeight = 18.sp
     )

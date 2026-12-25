@@ -48,6 +48,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -121,27 +123,28 @@ fun DetailScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         // 顶部栏：返回 / 标题 / 分享
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = onBack) {
-                Text("‹ 返回", color = Primary, fontSize = 16.sp)
+        // 顶栏固定高度、标题居中 overlay：标题文案长短不挤压两侧按钮（防 layout shift）
+        Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
+            TextButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Text("‹ 返回", color = Primary, fontSize = 16.sp, maxLines = 1)
             }
-            Spacer(Modifier.weight(1f))
             Text(
                 when {
                     showOriginal -> "原图（未裁剪未调色）"
                     dividerMode -> "$sourceLabel / 调色后"
                     else -> "调色结果"
                 },
-                color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold
+                color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 88.dp)
             )
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onShare, enabled = !sharing) {
+            TextButton(
+                onClick = onShare, enabled = !sharing,
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
                 Text(
                     if (sharing) "准备中…" else "分享",
-                    color = if (sharing) Muted else Primary, fontSize = 16.sp
+                    color = if (sharing) Muted else Primary, fontSize = 16.sp, maxLines = 1
                 )
             }
         }
@@ -306,10 +309,11 @@ fun DetailScreen(
         }
 
         // 底部工具条：分界线开关 + 按住看原图 + 操作提示
+        // 底栏固定总高：提示文案行数/按钮文案变化不改变图片区高度（防 layout shift）
         Column(
-            Modifier.fillMaxWidth().padding(
-                horizontal = 20.dp, vertical = if (landscape) 6.dp else 12.dp
-            ),
+            Modifier.fillMaxWidth()
+                .height(if (landscape) 112.dp else 168.dp)
+                .padding(horizontal = 20.dp, vertical = if (landscape) 6.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val dividerAvailable = sourceBitmap != null
@@ -338,12 +342,14 @@ fun DetailScreen(
                                 dividerFraction = 0.5f
                             }
                         }
-                        .padding(horizontal = 22.dp, vertical = 11.dp)
+                        .width(150.dp).padding(vertical = 11.dp)
                 ) {
                     Text(
                         if (dividerMode) "关闭分界线" else "分界线对比",
                         color = when { dividerMode -> Color.White; dividerAvailable -> Ink; else -> Muted },
-                        fontSize = 15.sp, fontWeight = FontWeight.Medium
+                        fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center, maxLines = 1,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
                 // 按住看真原图（未裁剪未调色）：按下显示、松开恢复，
@@ -374,12 +380,14 @@ fun DetailScreen(
                                 }
                             } else Modifier
                         )
-                        .padding(horizontal = 22.dp, vertical = 11.dp)
+                        .width(150.dp).padding(vertical = 11.dp)
                 ) {
                     Text(
                         if (showOriginal) "原图显示中" else "按住看原图",
                         color = when { showOriginal -> Color.White; originalAvailable -> Ink; else -> Muted },
-                        fontSize = 15.sp, fontWeight = FontWeight.Medium
+                        fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center, maxLines = 1,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -394,12 +402,13 @@ fun DetailScreen(
                         .clip(RoundedCornerShape(999.dp))
                         .background(Primary)
                         .clickable(enabled = !saving) { onSave() }
-                        .padding(horizontal = 26.dp, vertical = 11.dp)
+                        .width(150.dp).padding(vertical = 11.dp)
                 ) {
                     Text(
                         if (saving) "保存中…" else "保存副本",
                         color = Color.White, fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+                        maxLines = 1, modifier = Modifier.fillMaxWidth()
                     )
                 }
                 Box(
@@ -407,16 +416,19 @@ fun DetailScreen(
                         .clip(RoundedCornerShape(999.dp))
                         .background(CardColor)
                         .clickable { onRegrade() }
-                        .padding(horizontal = 22.dp, vertical = 11.dp)
+                        .width(150.dp).padding(vertical = 11.dp)
                 ) {
                     Text(
                         "重新调色", color = Ink, fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+                        maxLines = 1, modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
             if (!landscape) {
             Spacer(Modifier.height(8.dp))
+            // 固定两行高预留：文案 1/2 行切换不挤压上方图片与按钮
+            Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.TopCenter) {
             Text(
                 when {
                     showOriginal -> "真原图：未裁剪、未调色；松开恢复"
@@ -424,8 +436,10 @@ fun DetailScreen(
                     dividerMode -> "左右拖动分界线对比前后 · 单击图片沉浸看图 · 按住看真原图"
                     else -> "单击图片沉浸看图 · 双指缩放 · 双击还原 · 按住看原图"
                 },
-                color = Muted, fontSize = 13.sp
+                color = Muted, fontSize = 13.sp, lineHeight = 18.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
+            }
             }
         }
     }

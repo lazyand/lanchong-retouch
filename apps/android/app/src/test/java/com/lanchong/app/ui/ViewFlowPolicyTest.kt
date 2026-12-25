@@ -25,6 +25,11 @@ class ViewFlowPolicyTest {
         assertFalse(ViewFlowPolicy.showResult(null))
     }
 
+    @Test fun `调色完成默认落分析结果页开开关才进对比线`() {
+        assertFalse(ViewFlowPolicy.finishOpensCompare(compareOnFinish = false))
+        assertTrue(ViewFlowPolicy.finishOpensCompare(compareOnFinish = true))
+    }
+
     @Test fun `缓存预览落点是调色结果界面不是分割线`() {
         assertTrue(ViewFlowPolicy.cacheOpensResultScreen())
     }

@@ -230,43 +230,71 @@ struct LlamaCtx {
 // 频率不可读时回退 4 线程不绑核。poll 保持 0（单变量验证：先只改
 // 线程数+绑核，自旋发热问题不回退；若天玑仍慢再评估小 poll 值）。
 struct CpuPolicy {
-    std::vector<int> bigCores;  // 大核编号（已按频率降序，最多 6 个）
+    std::vector<int> bigCores;
     int threads = 4;
     bool detected = false;
+    std::string detail;  // 每核频率/容量明细，供诊断日志与设置页显示
 };
 
+long readLongFile(const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) return -1;
+    long v = -1;
+    if (fscanf(f, "%ld", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+
+// 双判据：cpuinfo_max_freq 频率分档（>=最高频*0.75）或 cpu_capacity
+// 容量分档（>=最大容量*0.55），任一判大核即算大核。单靠频率时，
+// 若 HyperOS 对部分核的 cpufreq 节点限读/限频，8Gen3(1+5+2) 可能
+// 只识别出 4 核被锁 4 线程；cpu_capacity 是内核调度容量（大核约
+// 850-1024、小核约 300），不受 cpufreq 策略影响，两者互为兜底。
+// 8Gen3: 频率判 6 / 容量判 6；天玑9200+: 频率判 4 / 容量判 4。
 const CpuPolicy& cpuPolicy() {
     static const CpuPolicy policy = [] {
         CpuPolicy pol;
-        std::vector<std::pair<long, int>> freqs;  // (max_freq kHz, cpu id)
+        struct Core { int id; long khz; long cap; };
+        std::vector<Core> cores;
         for (int i = 0; i < 64; i++) {
             char path[128];
             snprintf(path, sizeof(path),
                      "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
-            FILE* f = fopen(path, "r");
-            if (!f) continue;
-            long khz = 0;
-            if (fscanf(f, "%ld", &khz) == 1 && khz > 0) freqs.emplace_back(khz, i);
-            fclose(f);
+            long khz = readLongFile(path);
+            snprintf(path, sizeof(path),
+                     "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+            long cap = readLongFile(path);
+            if (khz > 0 || cap > 0) cores.push_back({i, khz, cap});
         }
-        if (freqs.size() < 2) {
-            LOGE("大核识别失败（cpuinfo_max_freq 不可读），回退 %d 线程不绑核", pol.threads);
+        if (cores.size() < 2) {
+            pol.detail = "cpu节点不可读";
+            LOGE("大核识别失败（cpu 节点不可读），回退 %d 线程不绑核", pol.threads);
             return pol;
         }
-        long maxKhz = 0;
-        for (auto& kv : freqs) maxKhz = std::max(maxKhz, kv.first);
-        std::sort(freqs.begin(), freqs.end(),
-                  [](const auto& a, const auto& b) { return a.first > b.first; });
-        for (auto& kv : freqs) {
-            if (kv.first >= maxKhz * 3 / 4 && (int)pol.bigCores.size() < 6)
-                pol.bigCores.push_back(kv.second);
+        long maxKhz = 0, maxCap = 0;
+        for (auto& c : cores) {
+            maxKhz = std::max(maxKhz, c.khz);
+            maxCap = std::max(maxCap, c.cap);
+        }
+        std::sort(cores.begin(), cores.end(), [](const Core& a, const Core& b) {
+            long sa = a.cap > 0 ? a.cap : a.khz / 10000;
+            long sb = b.cap > 0 ? b.cap : b.khz / 10000;
+            return sa > sb;
+        });
+        for (auto& c : cores) {
+            bool bigByFreq = maxKhz > 0 && c.khz >= maxKhz * 3 / 4;
+            bool bigByCap = maxCap > 0 && c.cap * 100 >= maxCap * 55;
+            if ((bigByFreq || bigByCap) && (int)pol.bigCores.size() < 6)
+                pol.bigCores.push_back(c.id);
+            pol.detail += "cpu" + std::to_string(c.id) + ":" +
+                          (c.khz > 0 ? std::to_string(c.khz / 1000) + "MHz" : std::string("?MHz")) +
+                          "/cap" + (c.cap > 0 ? std::to_string(c.cap) : std::string("?")) + " ";
         }
         pol.detected = !pol.bigCores.empty();
         pol.threads = std::clamp((int)pol.bigCores.size(), 2, 6);
-        std::string cores;
-        for (int c : pol.bigCores) cores += std::to_string(c) + ",";
-        LOGI("大核识别: 共%zu核 最高频%ldkHz 大核[%s] 线程数%d",
-             freqs.size(), maxKhz, cores.c_str(), pol.threads);
+        std::string cs;
+        for (int c : pol.bigCores) cs += std::to_string(c) + ",";
+        LOGI("大核识别: %s 大核[%s] 线程数%d", pol.detail.c_str(), cs.c_str(), pol.threads);
         return pol;
     }();
     return policy;
@@ -279,7 +307,9 @@ std::string cpuPolicyInfo() {
     std::string cores;
     for (int c : pol.bigCores) cores += std::to_string(c) + ",";
     return "threads=" + std::to_string(pol.threads) +
-           " bigCores=[" + cores + "] detected=" + (pol.detected ? "1" : "0");
+           " bigCores=[" + cores + "] detected=" + (pol.detected ? "1" : "0") +
+           " affinity=" + (pol.detected ? "bigset-free" : "default") +
+           " cores: " + pol.detail;
 }
 
 LlamaCtx makeLlamaCtx(llama_model* model, llama_context_params cparams) {
@@ -293,13 +323,19 @@ LlamaCtx makeLlamaCtx(llama_model* model, llama_context_params cparams) {
         for (int c : pol.bigCores) {
             if (c >= 0 && c < GGML_MAX_N_THREADS) tpp.cpumask[c] = true;
         }
-        tpp.strict_cpu = true;  // 每线程钉一个大核，轮转分配
+        // strict_cpu=false：每线程的亲和掩码 = 整个大核集合，集合内由
+        // 内核自由调度。strict=true 时 ggml 把每线程钉死单个核（见
+        // ggml_thread_cpumask_next），主调用线程也被钉死且池释放后不恢复：
+        // 超大核线程与大核线程等分工作量却同步等最慢者、无法迁移避开
+        // 发热降频核/系统占用核，实测小米14(threads=6)反而变慢。集合掩码
+        // 仍保证不落小核（天玑 712s 的根因不复发），同时保留迁移自由。
+        tpp.strict_cpu = false;
     }
     out.pool = ggml_threadpool_new(&tpp);
     if (out.pool) {
         llama_attach_threadpool(out.ctx, out.pool, nullptr);
-        LOGI("threadpool 就绪: %s strict=%d", cpuPolicyInfo().c_str(),
-             pol.detected ? 1 : 0);
+        LOGI("threadpool 就绪: %s affinity=%s", cpuPolicyInfo().c_str(),
+             pol.detected ? "bigset-free" : "default");
     } else {
         // 建池失败不挡推理：回退 ggml 自动池（默认 poll），仅记日志
         LOGE("ggml threadpool 创建失败，回退默认池");

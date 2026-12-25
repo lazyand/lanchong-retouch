@@ -279,6 +279,7 @@ object SettingsStore {
     private const val KEY_THEME = "app_theme"
     private const val KEY_SAVE_TREE_URI = "save_tree_uri"
     private const val KEY_CACHE_MAX_ENTRIES = "cache_max_entries"
+    private const val KEY_COMPARE_ON_FINISH = "compare_on_finish"
 
     /** LUT 精度可选档位（边长，实际为 size³ 个采样点）；native decoder 上限 65。 */
     val LUT_SIZES = listOf(17, 33, 65)
@@ -422,6 +423,14 @@ object SettingsStore {
 
     fun setSmartCrop(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_SMART_CROP, value).apply()
+    }
+
+    /** 调色完成默认显示对比线，默认关（落分析结果页）；坏类型存值回退关不崩。 */
+    fun compareOnFinish(context: Context): Boolean =
+        safe(false) { prefs(context).getBoolean(KEY_COMPARE_ON_FINISH, false) }
+
+    fun setCompareOnFinish(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_COMPARE_ON_FINISH, value).apply()
     }
 
     /** 预览 LUT 精度（调色结果图烘焙档位），默认 33；非法存值回退默认。 */
